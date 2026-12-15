@@ -19,6 +19,8 @@ ApplicationWindow {
     Material.roundedScale: theme.radius
 
     property bool helpVisible: false
+    // Whether the OPDS libraries show in place of your books.
+    property bool catalogsShown: false
 
     readonly property string message: reader.error !== "" ? reader.error
                                     : narrator.error !== "" ? narrator.error : exporter.error
@@ -44,6 +46,8 @@ ApplicationWindow {
                 pasteDialog.close()
             else if (urlDialog.opened)
                 urlDialog.dismiss()
+            else if (!reader.hasBook && win.catalogsShown)
+                catalogView.handleEscape()
             else if (!reader.hasBook && libraryView.closeDialogs())
                 return
             else if (win.helpVisible)
@@ -69,12 +73,24 @@ ApplicationWindow {
         LibraryView {
             id: libraryView
             anchors.fill: parent
-            visible: !reader.hasBook
+            visible: !reader.hasBook && !win.catalogsShown
             focus: visible
             dialogOpen: pasteDialog.opened || urlDialog.opened || statsPanel.opened
             onAddTextRequested: fromClipboard => pasteDialog.start(fromClipboard)
             onAddPageRequested: address => urlDialog.start(address)
             onStatsRequested: statsPanel.toggle()
+            onCatalogsRequested: {
+                win.catalogsShown = true
+                catalogView.start()
+            }
+        }
+
+        CatalogView {
+            id: catalogView
+            anchors.fill: parent
+            visible: !reader.hasBook && win.catalogsShown
+            focus: visible
+            onCloseRequested: win.catalogsShown = false
         }
 
         ReaderView {

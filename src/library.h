@@ -96,7 +96,11 @@ public:
                     const QString &author = {});
     QString textDirectory() const { return m_textDirectory; }
     bool isText(const QString &path) const;
-    // Forgets a book. A book's file stays; a pasted text goes to the trash.
+    // Whether the book is omareader's own copy, downloaded from a catalogue
+    // into remote/ beside the library.
+    bool isDownloaded(const QString &path) const;
+    // Forgets a book. A book's file stays; a pasted text, or a book
+    // downloaded from a catalogue, goes to the trash.
     Q_INVOKABLE void remove(const QString &path);
     bool save() const;
     // A web page's site, as its card shows it.

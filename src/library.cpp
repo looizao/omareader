@@ -469,16 +469,26 @@ void Library::remove(const QString &path) {
     if (i < 0)
         return;
     // Forgets the book only; the file itself is left alone. Pasted text has
-    // no other copy, so it goes to the trash, where it can still be restored.
+    // no other copy, so it goes to the trash, where it can still be restored,
+    // as does omareader's own copy of a book from a catalogue.
     const QString cover = m_entries.at(i).cover;
     m_entries.removeAt(i);
     if (!cover.isEmpty() && cover.startsWith(m_coverDirectory))
         QFile::remove(cover);
-    if (isText(path) && QFileInfo::exists(path))
-        QFile::moveToTrash(path);
+    if ((isText(path) || isDownloaded(path)) && QFileInfo::exists(path)) {
+        // A downloaded copy can be fetched again, so where there is no trash
+        // to move it to it is deleted rather than left behind.
+        if (!QFile::moveToTrash(path) && isDownloaded(path))
+            QFile::remove(path);
+    }
     save();
     emit changed();
     emit removed(path);
+}
+
+bool Library::isDownloaded(const QString &path) const {
+    const QString remote = QDir::cleanPath(QFileInfo(m_file).absolutePath() + "/remote") + "/";
+    return QDir::cleanPath(path).startsWith(remote);
 }
 
 // Compiled as part of this file, not on its own; see omareader.pro.

@@ -42,6 +42,9 @@
 #include "audioplayer.h"
 #include "book.h"
 #include "bookloader.h"
+#include "catalogs.h"
+#include "opds.h"
+#include "tokenstore.h"
 #include "cli.h"
 #include "dictionary.h"
 #include "exporter.h"
@@ -73,12 +76,13 @@
 class AppWindow {
 public:
     AppWindow(const QString &dir)
-        : library(dir + "/library.json", dir + "/covers"), reader(&library, &narrator, nullptr),
+        : directory(dir), library(dir + "/library.json", dir + "/covers"), reader(&library, &narrator, nullptr),
           annotations(dir + "/annotations", "this-computer"), lookup(QStringList{dir + "/dictionaries"}),
           pronunciations(dir + "/pronunciations.json"), stats(dir + "/stats.json") {
         reader.setExporter(&exporter);
         reader.setAnnotations(&annotations);
         reader.setStats(&stats);
+        QObject::connect(&catalogs, &Catalogs::bookReady, &reader, [this](const QString &path) { reader.open(path); });
         qmlRegisterType<ReadingHighlight>("Omareader", 1, 0, "ReadingHighlight");
         qmlRegisterUncreatableType<Narrator>("Omareader", 1, 0, "Narrator", "Use the narrator context property.");
         qmlRegisterUncreatableType<Exporter>("Omareader", 1, 0, "Exporter", "Use the exporter context property.");
@@ -93,6 +97,7 @@ public:
         context->setContextProperty("annotations", &annotations);
         context->setContextProperty("titleAgent", &titleAgent);
         context->setContextProperty("webImport", &webImport);
+        context->setContextProperty("catalogs", &catalogs);
         context->setContextProperty("lookup", &lookup);
         context->setContextProperty("pronunciations", &pronunciations);
         context->setContextProperty("stats", &stats);
@@ -141,6 +146,7 @@ public:
         return QRect(qRound(r.x() * ratio), qRound(r.y() * ratio), qRound(r.width() * ratio), qRound(r.height() * ratio));
     }
 
+    QString directory;
     Translator translator;
     Theme theme;
     Library library;
@@ -154,6 +160,8 @@ public:
     Pronunciations pronunciations;
     ReadingStats stats;
     Rsvp rsvp{&reader, &narrator, &stats};
+    MemoryTokenStore tokens;
+    Catalogs catalogs{directory, &tokens};
     QQmlApplicationEngine engine;
     QQuickWindow *window = nullptr;
 };
@@ -2240,7 +2248,8 @@ private slots:
                                    "src/NarrationBar.qml", "src/HelpOverlay.qml", "src/StatsPanel.qml",
                                    "src/LibraryView.qml", "src/CollectionPicker.qml",
                                    "src/CollectionDialog.qml", "src/stats.cpp",
-                                   "src/LanguageNotice.qml"}) {
+                                   "src/LanguageNotice.qml", "src/CatalogView.qml", "src/CatalogDialog.qml",
+                                   "src/catalogs.cpp"}) {
             QFile source(QString(OMAREADER_SOURCE) + "/" + name);
             QVERIFY(source.open(QIODevice::ReadOnly));
             const QString text = QString::fromUtf8(source.readAll());
@@ -4686,6 +4695,226 @@ private slots:
         QVERIFY(!WebImport::refreshTarget("<meta http-equiv=\"refresh\" content=\"0; url=javascript:x()\">", base).isValid());
         QVERIFY(!WebImport::refreshTarget("<meta http-equiv=\"refresh\" content=\"0; url=page\">", base).isValid());
         QVERIFY(!WebImport::refreshTarget("<meta name=\"viewport\" content=\"width=device-width\">", base).isValid());
+    }
+
+    // OPDS catalogues, such as a Kavita library.
+
+    void opdsReadsAKavitaCatalogue() {
+        const QString base = "http://kavita.local:5000/api/opds/abcd1234";
+        const OpdsFeed root = Opds::parse(Fixtures::opdsRoot(base), QUrl(base));
+        QVERIFY(root.error.isEmpty());
+        QCOMPARE(root.title, QString("Kavita"));
+        // The link to another site is dropped: the key stays on its own site.
+        QCOMPARE(root.entries.size(), 1);
+        QCOMPARE(root.entries.first().title, QString("Fiction"));
+        QCOMPARE(root.entries.first().summary, QString("Novels & stories"));
+        QVERIFY(!root.entries.first().isBook());
+        QCOMPARE(root.entries.first().navigation, QUrl(base + "/libraries/1"));
+        QCOMPARE(root.searchDescription, QUrl(base + "/search"));
+
+        const OpdsFeed library = Opds::parse(Fixtures::opdsLibrary(base), QUrl(base + "/libraries/1"));
+        QStringList titles;
+        for (const OpdsEntry &e : library.entries)
+            titles << e.title;
+        // The comic archive and the book on another site are left out.
+        QCOMPARE(titles, QStringList({"Alice's Adventures in Wonderland", "A Report", "Both Ways", "A Sign-in Page"}));
+        const OpdsEntry alice = library.entries.at(0);
+        QCOMPARE(alice.author, QString("Lewis Carroll"));
+        QCOMPARE(alice.format, QString("epub"));
+        QCOMPARE(alice.acquisition, QUrl(base + "/download/11/alice.epub"));
+        QCOMPARE(alice.cover, QUrl(base + "/image/11"));
+        QCOMPARE(library.entries.at(1).format, QString("pdf"));
+        // A book offered as both comes as EPUB, which reflows as written.
+        QCOMPARE(library.entries.at(2).format, QString("epub"));
+        QCOMPARE(library.next, QUrl(base + "/libraries/1?pageNumber=2"));
+
+        QVERIFY(!Opds::parse("<html><body>Sign in</body></html>", QUrl(base)).error.isEmpty());
+    }
+
+    void opdsFindsWhereToSearch() {
+        const QString base = "https://books.example/api/opds/key";
+        const QString pattern = Opds::searchTemplate(Fixtures::openSearchDescription(base), QUrl(base + "/search"));
+        QCOMPARE(pattern, base + "/search?query={searchTerms}&page={startPage?}");
+        QCOMPARE(Opds::searchUrl(pattern, "  alice   rabbit "), QUrl(base + "/search?query=alice%20rabbit&page="));
+        // A template on another site is never used.
+        QVERIFY(Opds::searchTemplate("<OpenSearchDescription><Url type=\"application/atom+xml\" "
+                                     "template=\"https://evil.example/?q={searchTerms}\"/></OpenSearchDescription>",
+                                     QUrl(base))
+                    .isEmpty());
+        QCOMPARE(Opds::displayAddress(QUrl("https://user:pw@books.example/api/opds/abcdef123456")),
+                 QString("https://books.example/api/opds/abcd…"));
+    }
+
+    void catalogsBrowseAndDownloadBooks() {
+        QTemporaryDir dir;
+        QTemporaryDir books;
+        Fixtures::writeEpub(books.filePath("alice.epub"), {});
+        QFile epubFile(books.filePath("alice.epub"));
+        QVERIFY(epubFile.open(QIODevice::ReadOnly));
+        const QByteArray epub = epubFile.readAll();
+        QString base;
+        FakeHttpServer server([&](const FakeHttpServer::Request &r) -> FakeHttpServer::Response {
+            const QByteArray path = r.target;
+            const QList<QPair<QByteArray, QByteArray>> atom{{"Content-Type", "application/atom+xml"}};
+            if (path == "/api/opds/sekret")
+                return {200, Fixtures::opdsRoot(base), atom};
+            if (path == "/api/opds/sekret/libraries/1")
+                return {200, Fixtures::opdsLibrary(base), atom};
+            if (path == "/api/opds/sekret/libraries/1?pageNumber=2")
+                return {200, Fixtures::opdsLibraryPage2(base), atom};
+            if (path == "/api/opds/sekret/search")
+                return {200, Fixtures::openSearchDescription(base), {}};
+            if (path.startsWith("/api/opds/sekret/search?query=looking"))
+                return {200, Fixtures::opdsLibraryPage2(base), atom};
+            if (path == "/api/opds/sekret/download/11/alice.epub")
+                return {200, epub, {{"Content-Type", "application/epub+zip"}}};
+            if (path == "/api/opds/sekret/download/16/login.epub")
+                return {200, "<html>Please sign in</html>", {{"Content-Type", "text/html"}}};
+            return {404, "missing", {}};
+        });
+        base = server.url() + "/api/opds/sekret";
+
+        MemoryTokenStore tokens;
+        Catalogs catalogs(dir.path(), &tokens);
+        QVERIFY(catalogs.add("", "not a web address").isEmpty());
+        QVERIFY(!catalogs.error().isEmpty());
+        const QString id = catalogs.add("My Kavita", base);
+        QVERIFY(!id.isEmpty());
+        QVERIFY(catalogs.error().isEmpty());
+        QCOMPARE(catalogs.list().size(), 1);
+        QCOMPARE(catalogs.list().first().toMap().value("name").toString(), QString("My Kavita"));
+        // The key is in the keyring only, never in the catalogue list.
+        QCOMPARE(catalogs.address(id), base);
+        QFile list(dir.filePath("catalogs.json"));
+        QVERIFY(list.open(QIODevice::ReadOnly));
+        QVERIFY(!list.readAll().contains("sekret"));
+
+        catalogs.browse(id);
+        QVERIFY(catalogs.browsing());
+        QTRY_COMPARE(catalogs.entries().size(), 1);
+        QCOMPARE(catalogs.title(), QString("Kavita"));
+        QVERIFY(!catalogs.canGoBack());
+        QTRY_VERIFY(catalogs.canSearch());
+
+        catalogs.openEntry(0);
+        QTRY_COMPARE(catalogs.entries().size(), 4);
+        QVERIFY(catalogs.canGoBack());
+        QVERIFY(catalogs.hasMore());
+        catalogs.loadMore();
+        QTRY_COMPARE(catalogs.entries().size(), 5);
+        QVERIFY(!catalogs.hasMore());
+
+        QSignalSpy ready(&catalogs, &Catalogs::bookReady);
+        catalogs.openEntry(0);
+        QTRY_COMPARE(ready.count(), 1);
+        const QString path = ready.first().first().toString();
+        QVERIFY(QFileInfo::exists(path));
+        QCOMPARE(catalogs.catalogOf(path), id);
+        QVERIFY(catalogs.entries().first().toMap().value("downloaded").toBool());
+        QString loadError;
+        QVERIFY2(BookLoader::load(path, &loadError), qPrintable(loadError));
+
+        // Opened again, it comes from the copy, without the network.
+        const int requests = int(server.requests.size());
+        catalogs.openEntry(0);
+        QCOMPARE(ready.count(), 2);
+        QCOMPARE(ready.last().first().toString(), path);
+        QCOMPARE(int(server.requests.size()), requests);
+
+        // A page sent in place of the book is not kept.
+        catalogs.openEntry(3);
+        QTRY_VERIFY(!catalogs.error().isEmpty());
+        QCOMPARE(ready.count(), 2);
+        QVERIFY(QDir(catalogs.bookDirectory(id)).entryList(QDir::Files).size() == 1);
+
+        // Searching, and Back after it.
+        catalogs.search("looking glass");
+        QTRY_COMPARE(catalogs.entries().size(), 1);
+        QCOMPARE(catalogs.searching(), QString("looking glass"));
+        catalogs.back();
+        QTRY_COMPARE(catalogs.entries().size(), 4);
+        QVERIFY(catalogs.searching().isEmpty());
+
+        // Every request stayed on the catalogue's site and carried no cookie.
+        for (const auto &request : std::as_const(server.requests))
+            QVERIFY(!request.headers.contains("cookie"));
+
+        QVERIFY(catalogs.remove(id));
+        QVERIFY(!catalogs.browsing());
+        QVERIFY(tokens.read("catalog:" + id).isEmpty());
+        QVERIFY(QFileInfo::exists(path));
+    }
+
+    void catalogsExplainARefusedKey() {
+        QTemporaryDir dir;
+        FakeHttpServer server([](const FakeHttpServer::Request &) -> FakeHttpServer::Response { return {401, "no", {}}; });
+        MemoryTokenStore tokens;
+        Catalogs catalogs(dir.path(), &tokens);
+        const QString id = catalogs.add("Kavita", server.url() + "/api/opds/wrong");
+        catalogs.browse(id);
+        QTRY_VERIFY(!catalogs.error().isEmpty());
+        QVERIFY(catalogs.error().contains("key"));
+        QVERIFY(!catalogs.error().contains("wrong"));
+        QVERIFY(!catalogs.busy());
+    }
+
+    void libraryTrashesADownloadedCopy() {
+        QTemporaryDir dir;
+        Library library(dir.filePath("library.json"), dir.filePath("covers"));
+        const QString copy = dir.filePath("remote/abc/book.epub");
+        QDir().mkpath(QFileInfo(copy).absolutePath());
+        Fixtures::writeEpub(copy, {});
+        QVERIFY(library.isDownloaded(copy));
+        QVERIFY(!library.isDownloaded(dir.filePath("elsewhere/book.epub")));
+        QString loadError;
+        const auto loaded = BookLoader::load(copy, &loadError);
+        QVERIFY(loaded);
+        library.opened(*loaded);
+        QVERIFY(library.contains(copy));
+        library.remove(copy);
+        QVERIFY(!QFileInfo::exists(copy));
+    }
+
+    void catalogWindowListsABooksLibrary() {
+        QTemporaryDir dir;
+        QString base;
+        FakeHttpServer server([&](const FakeHttpServer::Request &r) -> FakeHttpServer::Response {
+            const QList<QPair<QByteArray, QByteArray>> atom{{"Content-Type", "application/atom+xml"}};
+            if (r.target == "/api/opds/k")
+                return {200, Fixtures::opdsRoot(base), atom};
+            if (r.target == "/api/opds/k/libraries/1")
+                return {200, Fixtures::opdsLibrary(base), atom};
+            return {404, "", {}};
+        });
+        base = server.url() + "/api/opds/k";
+        AppWindow app(dir.path());
+        QVERIFY(app.show());
+        // The library offers the catalogues, which start with how to add one.
+        QCOMPARE(app.items("catalogsButton").size(), 1);
+        QTest::keyClick(app.window, Qt::Key_L);
+        QTRY_COMPARE(app.items("catalogIntro").size(), 1);
+        QCOMPARE(app.items("addCatalogButton").size(), 1);
+        app.grab("catalog-intro");
+
+        const QString id = app.catalogs.add("Kavita", base);
+        app.catalogs.browse(id);
+        QTRY_COMPARE(app.items("catalogEntry").size(), 1);
+        app.catalogs.openEntry(0);
+        QTRY_COMPARE(app.items("catalogEntry").size(), 4);
+        QCOMPARE(app.items("catalogIntro").size(), 0);
+        QCOMPARE(app.items("catalogBackButton").size(), 1);
+        const QImage shot = app.grab("catalog-library");
+        // Each card draws its cover stand-in: light text on a raised card.
+        const QList<QQuickItem *> cards = app.items("catalogEntry");
+        QVERIFY(brightPixels(shot, app.area(shot, cards.first())) > 200);
+
+        // Esc goes back a page, then back to the books.
+        QTest::keyClick(app.window, Qt::Key_Escape);
+        QTRY_COMPARE(app.items("catalogEntry").size(), 1);
+        QTest::keyClick(app.window, Qt::Key_Escape);
+        QTRY_COMPARE(app.items("catalogGrid").size(), 0);
+        QVERIFY(!app.catalogs.browsing());
+        QCOMPARE(app.items("catalogsButton").size(), 1);
     }
 
     void webImportFetchesOnlyThePage() {

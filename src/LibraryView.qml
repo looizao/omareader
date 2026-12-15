@@ -26,6 +26,7 @@ FocusScope {
     // An empty address opens the dialog empty.
     signal addPageRequested(string address)
     signal statsRequested()
+    signal catalogsRequested()
 
     Shortcut {
         sequence: "N"
@@ -41,6 +42,11 @@ FocusScope {
         sequence: "U"
         enabled: root.keysFree
         onActivated: root.addPageRequested("")
+    }
+    Shortcut {
+        sequence: "L"
+        enabled: root.keysFree
+        onActivated: root.catalogsRequested()
     }
     // A copied link means its page; any other text is pasted as it is.
     Shortcut {
@@ -176,6 +182,14 @@ FocusScope {
                 onClicked: root.statsRequested()
                 ToolTip.visible: hovered
                 ToolTip.text: qsTr("Reading statistics (I)")
+            }
+            Button {
+                objectName: "catalogsButton"
+                flat: true
+                text: qsTr("Libraries")
+                onClicked: root.catalogsRequested()
+                ToolTip.visible: hovered
+                ToolTip.text: qsTr("Read from an OPDS library such as Kavita (L)")
             }
             Button {
                 objectName: "addPageButton"

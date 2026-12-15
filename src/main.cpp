@@ -10,6 +10,7 @@
 #include <QtQml>
 
 #include "annotations.h"
+#include "catalogs.h"
 #include "cli.h"
 #include "dictionary.h"
 #include "exporter.h"
@@ -71,6 +72,8 @@ int main(int argc, char *argv[]) {
     Rsvp rsvp(&reader, &narrator, &stats);
     TitleAgent titleAgent;
     WebImport webImport;
+    Catalogs catalogs;
+    QObject::connect(&catalogs, &Catalogs::bookReady, &reader, [&reader](const QString &path) { reader.open(path); });
     WordLookup lookup;
     Pronunciations pronunciations;
 
@@ -89,6 +92,7 @@ int main(int argc, char *argv[]) {
     engine.rootContext()->setContextProperty("annotations", &annotations);
     engine.rootContext()->setContextProperty("titleAgent", &titleAgent);
     engine.rootContext()->setContextProperty("webImport", &webImport);
+    engine.rootContext()->setContextProperty("catalogs", &catalogs);
     engine.rootContext()->setContextProperty("lookup", &lookup);
     engine.rootContext()->setContextProperty("pronunciations", &pronunciations);
     engine.rootContext()->setContextProperty("stats", &stats);

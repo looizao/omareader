@@ -34,6 +34,15 @@ QByteArray fakeQwenWorker();
 QByteArray articlePage();
 // A page with no title anywhere, only text.
 QByteArray untitledPage();
+// An OPDS catalogue the way Kavita serves one, under base (its address,
+// ending in the key): the first page, with a library to open, a link to
+// another site and an OpenSearch description; a library's first page, with
+// an EPUB, a PDF, a book offered as both, a comic archive and a next page;
+// its second page; and the OpenSearch description.
+QByteArray opdsRoot(const QString &base);
+QByteArray opdsLibrary(const QString &base);
+QByteArray opdsLibraryPage2(const QString &base);
+QByteArray openSearchDescription(const QString &base);
 }
 
 // A tiny HTTP/1.1 server on localhost that answers each request with a

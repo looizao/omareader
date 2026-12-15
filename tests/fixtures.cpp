@@ -274,3 +274,94 @@ QByteArray Fixtures::untitledPage() {
 </div></body></html>
 )html";
 }
+
+QByteArray Fixtures::opdsRoot(const QString &base) {
+    QString xml = R"xml(<?xml version="1.0" encoding="utf-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom" xmlns:opds="http://opds-spec.org/2010/catalog">
+  <id>root</id>
+  <title>Kavita</title>
+  <link rel="self" type="application/atom+xml;profile=opds-catalog;kind=navigation" href="BASE"/>
+  <link rel="search" type="application/opensearchdescription+xml" href="BASE/search"/>
+  <entry>
+    <id>libraries</id>
+    <title>Fiction</title>
+    <content type="text">Novels &amp; stories</content>
+    <link rel="subsection" type="application/atom+xml;profile=opds-catalog;kind=navigation" href="BASE/libraries/1"/>
+  </entry>
+  <entry>
+    <id>elsewhere</id>
+    <title>Somewhere else</title>
+    <link rel="subsection" type="application/atom+xml;profile=opds-catalog;kind=navigation" href="http://elsewhere.example/feed"/>
+  </entry>
+</feed>)xml";
+    return xml.replace("BASE", base).toUtf8();
+}
+
+QByteArray Fixtures::opdsLibrary(const QString &base) {
+    QString xml = R"xml(<?xml version="1.0" encoding="utf-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <id>library-1</id>
+  <title>Fiction</title>
+  <link rel="next" type="application/atom+xml;profile=opds-catalog;kind=acquisition" href="BASE/libraries/1?pageNumber=2"/>
+  <entry>
+    <id>chapter-11</id>
+    <title>Alice's Adventures in Wonderland</title>
+    <author><name>Lewis Carroll</name></author>
+    <summary>Down the rabbit hole.</summary>
+    <link rel="http://opds-spec.org/image/thumbnail" type="image/png" href="BASE/image/11"/>
+    <link rel="http://opds-spec.org/acquisition" type="application/epub+zip" href="BASE/download/11/alice.epub"/>
+  </entry>
+  <entry>
+    <id>chapter-12</id>
+    <title>A Report</title>
+    <link rel="http://opds-spec.org/acquisition" type="application/pdf" href="BASE/download/12/report.pdf"/>
+  </entry>
+  <entry>
+    <id>chapter-13</id>
+    <title>Both Ways</title>
+    <link rel="http://opds-spec.org/acquisition" type="application/pdf" href="BASE/download/13/both.pdf"/>
+    <link rel="http://opds-spec.org/acquisition/open-access" type="application/epub+zip" href="BASE/download/13/both.epub"/>
+  </entry>
+  <entry>
+    <id>chapter-14</id>
+    <title>A Comic</title>
+    <link rel="http://opds-spec.org/acquisition" type="application/vnd.comicbook+zip" href="BASE/download/14/comic.cbz"/>
+  </entry>
+  <entry>
+    <id>chapter-15</id>
+    <title>Elsewhere</title>
+    <link rel="http://opds-spec.org/acquisition" type="application/epub+zip" href="https://elsewhere.example/book.epub"/>
+  </entry>
+  <entry>
+    <id>chapter-16</id>
+    <title>A Sign-in Page</title>
+    <link rel="http://opds-spec.org/acquisition" type="application/epub+zip" href="BASE/download/16/login.epub"/>
+  </entry>
+</feed>)xml";
+    return xml.replace("BASE", base).toUtf8();
+}
+
+QByteArray Fixtures::opdsLibraryPage2(const QString &base) {
+    QString xml = R"xml(<?xml version="1.0" encoding="utf-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <id>library-1-page-2</id>
+  <title>Fiction</title>
+  <entry>
+    <id>chapter-21</id>
+    <title>Through the Looking-Glass</title>
+    <author><name>Lewis Carroll</name></author>
+    <link rel="http://opds-spec.org/acquisition" type="application/epub+zip" href="BASE/download/21/glass.epub"/>
+  </entry>
+</feed>)xml";
+    return xml.replace("BASE", base).toUtf8();
+}
+
+QByteArray Fixtures::openSearchDescription(const QString &base) {
+    QString xml = R"xml(<?xml version="1.0" encoding="utf-8"?>
+<OpenSearchDescription xmlns="http://a9.com/-/spec/opensearch/1.1/">
+  <ShortName>Search</ShortName>
+  <Url type="text/html" template="BASE/web?q={searchTerms}"/>
+  <Url type="application/atom+xml" template="BASE/search?query={searchTerms}&amp;page={startPage?}"/>
+</OpenSearchDescription>)xml";
+    return xml.replace("BASE", base).toUtf8();
+}

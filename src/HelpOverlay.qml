@@ -39,6 +39,7 @@ Rectangle {
         ["O", qsTr("Open a book")],
         ["N", qsTr("Add pasted text to the library")],
         ["U", qsTr("Add a web page to the library")],
+        ["L", qsTr("Read from an OPDS library such as Kavita")],
         ["Delete", qsTr("Remove the selected book from the library")],
         ["C", qsTr("Put the selected book in collections")],
         ["[ / ]", qsTr("Previous / next collection")],

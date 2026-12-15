@@ -24,6 +24,7 @@ HEADERS += \
     src/audioplayer.h \
     src/book.h \
     src/bookloader.h \
+    src/catalogs.h \
     src/cli.h \
     src/dialogue.h \
     src/dictionary.h \
@@ -35,6 +36,7 @@ HEADERS += \
     src/library.h \
     src/narrator.h \
     src/ocr.h \
+    src/opds.h \
     src/portalfilepicker.h \
     src/pronunciation.h \
     src/qwen.h \
@@ -45,6 +47,7 @@ HEADERS += \
     src/synthesizer.h \
     src/theme.h \
     src/titleagent.h \
+    src/tokenstore.h \
     src/translator.h \
     src/voicesettings.h \
     src/webimport.h
@@ -56,6 +59,7 @@ SOURCES += \
     src/audioplayer.cpp \
     src/book.cpp \
     src/bookloader.cpp \
+    src/catalogs.cpp \
     src/cli.cpp \
     src/dialogue.cpp \
     src/dictionary.cpp \
@@ -66,6 +70,7 @@ SOURCES += \
     src/library.cpp \
     src/narrator.cpp \
     src/ocr.cpp \
+    src/opds.cpp \
     src/portalfilepicker.cpp \
     src/pronunciation.cpp \
     src/qwen.cpp \
@@ -76,6 +81,7 @@ SOURCES += \
     src/synthesizer.cpp \
     src/theme.cpp \
     src/titleagent.cpp \
+    src/tokenstore.cpp \
     src/translator.cpp \
     src/voicesettings.cpp \
     src/webimport.cpp
@@ -89,3 +95,8 @@ RESOURCES += src/resources.qrc
 
 # zlib inflates compressed dictionaries (dictzip and gzip).
 LIBS += -lz
+
+# The keyring (Secret Service) keeps OPDS catalogues' addresses, which carry
+# their keys.
+CONFIG += link_pkgconfig
+PKGCONFIG += libsecret-1

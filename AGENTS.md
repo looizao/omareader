@@ -75,7 +75,10 @@ release once per push, not once per commit.
   installed dictionaries and never fetches anything. Adding a
   web page (`WebImport`) fetches that one page when the user presses Fetch,
   loads nothing it links to, runs none of its scripts and keeps no cookies;
-  its text is then kept and never fetched again. The title
+  its text is then kept and never fetched again. An OPDS catalogue
+  (`Catalogs`) is fetched only while the user browses it or opens one of its
+  books, never beyond its own site, and its address, which carries a key,
+  lives in the keyring (`TokenStore`), never in a file or a log. The title
   agent for pasted text (`TitleAgent`) runs a coding agent that may use the
   network, so it stays off until the user turns it on in the dialog.
 - Never modify the user's books; save app data atomically (`QSaveFile`).

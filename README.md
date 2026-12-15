@@ -10,7 +10,8 @@ window, C++ and Qt Quick, driven from the keyboard, following your theme and
 language.
 
 Everything runs on your machine. omareader has no accounts and talks to the
-network only when you ask it to (setup, and adding a web page): books are
+network only when you ask it to (setup, adding a web page, and browsing a
+library you added): books are
 parsed locally and the voice is
 [Kokoros](https://github.com/lucasjinreal/Kokoros), a Rust build of Kokoro that
 runs on the CPU. If you have an NVIDIA GPU, you can add
@@ -172,6 +173,32 @@ it is kept like pasted text, with the address it came from, and reads
 offline from then on; it is never fetched again. Pages that need a login, or
 that build their text with scripts, have nothing to add, and the dialog says
 so. Esc stops a fetch that is taking too long.
+
+## OPDS libraries (Kavita)
+
+If your books live on a server, such as [Kavita](https://www.kavitareader.com),
+Calibre-Web or Komga, omareader can read them from its OPDS catalogue. Press
+L in the library (or click Libraries), then Add library, and paste the
+catalogue's address. For Kavita, the admin turns OPDS on under Server
+settings, and each reader copies their own OPDS address from their account
+settings; it ends in that reader's key.
+
+The address is kept in your keyring (gnome-keyring on Omarchy), never in a
+plain file, and is shown with its key cut short. A catalogue that asks for a
+user name and password takes them in the address
+(`https://user:password@host/opds`).
+
+Each library is a tab. Its libraries, collections and series open like
+folders; Backspace goes back and / searches, when the server offers search.
+Only EPUB and PDF books are listed, since comic archives have no text to read
+aloud. Opening a book downloads it once into
+`~/.local/share/omareader/omareader/remote`, and it joins your library like
+any other book, opening offline from then on. Forgetting it in the library
+moves that copy to the trash; the book on the server is never touched.
+
+omareader talks to a catalogue only while you browse it or open one of its
+books, only on the catalogue's own site (it never follows a link, a redirect
+or a cover to another site), and keeps no cookies.
 
 ## Reading aloud
 
@@ -461,6 +488,7 @@ it was read on keep theirs.
 | O | Open a book |
 | N, Ctrl+V | In the library: add pasted text |
 | U, Ctrl+V with a link | In the library: add a web page |
+| L | In the library: OPDS libraries such as Kavita, and back |
 | B or Backspace | Back to the library |
 | Enter, Delete | In the library: open, remove a book after a confirmation (the file stays; pasted text goes to the trash) |
 | C, right-click a book | In the library: put the selected book in collections |
@@ -535,6 +563,10 @@ omareader skill install                  # agent skill for ~/.claude/skills
   page; `src/article.cpp` parses it without running anything, scores its
   blocks as Mozilla's Readability does to find the article, and writes it
   out as the Markdown pasted text is kept in.
+- `src/opds.cpp` reads OPDS catalogues (Atom feeds and OpenSearch
+  descriptions), dropping any link to another site; `src/catalogs.cpp`
+  browses them and downloads books, with each catalogue's address kept in
+  the keyring through `src/tokenstore.cpp`.
 - `src/rsvp.cpp` cuts the book's spoken words into RSVP's flashes, finds
   each one's recognition point and weighs how long it stays up, then shows
   them one by one on a clock of its own or following the voice's word.
