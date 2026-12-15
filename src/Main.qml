@@ -217,6 +217,10 @@ ApplicationWindow {
         // What went wrong stays on screen until it's dismissed.
         Rectangle {
             id: banner
+            objectName: "messageBanner"
+            // Double-clicked, the message goes to the clipboard, to paste
+            // into a bug report or a search.
+            property bool copied: false
             visible: win.message !== ""
             anchors.horizontalCenter: parent.horizontalCenter
             anchors.bottom: parent.bottom
@@ -226,6 +230,31 @@ ApplicationWindow {
             radius: theme.radius
             color: "#2a1618"
             border.color: "#a8444c"
+            Connections {
+                target: win
+                function onMessageChanged() { banner.copied = false }
+            }
+            Timer {
+                id: copiedClock
+                interval: 2000
+                onTriggered: banner.copied = false
+            }
+            MouseArea {
+                id: bannerArea
+                anchors.fill: parent
+                hoverEnabled: true
+                onDoubleClicked: {
+                    reader.copyText(win.message)
+                    banner.copied = true
+                    copiedClock.restart()
+                }
+            }
+            ToolTip {
+                parent: banner
+                visible: bannerArea.containsMouse && !banner.copied
+                delay: 600
+                text: qsTr("Double-click to copy")
+            }
             RowLayout {
                 id: bannerRow
                 anchors.fill: parent
@@ -237,6 +266,13 @@ ApplicationWindow {
                     wrapMode: Text.Wrap
                     color: "#f2d4d6"
                     textFormat: Text.PlainText
+                }
+                Label {
+                    objectName: "messageCopied"
+                    visible: banner.copied
+                    text: qsTr("Copied")
+                    color: "#f2d4d6"
+                    font.pixelSize: 12
                 }
                 ToolButton {
                     text: "✕"

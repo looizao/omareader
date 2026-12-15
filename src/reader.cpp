@@ -448,6 +448,11 @@ void Reader::copyPassage(int paragraph, int start, int endParagraph, int end) co
         QGuiApplication::clipboard()->setText(text);
 }
 
+void Reader::copyText(const QString &text) const {
+    if (!text.isEmpty())
+        QGuiApplication::clipboard()->setText(text);
+}
+
 void Reader::nextChapter() { goToChapter(m_chapter + 1); }
 void Reader::previousChapter() { goToChapter(m_chapter - 1); }
 

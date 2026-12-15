@@ -6665,6 +6665,31 @@ private slots:
         QSettings().remove("rsvp");
     }
 
+    void errorBannerCopiesItsTextOnDoubleClick() {
+        QTemporaryDir dir;
+        AppWindow app(dir.path());
+        QVERIFY(app.show());
+        QGuiApplication::clipboard()->clear();
+        app.reader.open(dir.filePath("missing.epub"));
+        QTRY_VERIFY(!app.reader.error().isEmpty());
+        QTRY_COMPARE(app.items("messageBanner").size(), 1);
+        QQuickItem *banner = app.items("messageBanner").first();
+        QCOMPARE(app.items("messageCopied").size(), 0);
+        const QPoint middle = banner->mapToScene(QPointF(banner->width() / 3, banner->height() / 2)).toPoint();
+        QTest::mouseDClick(app.window, Qt::LeftButton, {}, middle);
+        QTRY_COMPARE(QGuiApplication::clipboard()->text(), app.reader.error());
+        // It says so beside the cross, in the banner's light text.
+        QTRY_COMPARE(app.items("messageCopied").size(), 1);
+        const QImage shot = app.grab("error-copied");
+        QVERIFY(brightPixels(shot, app.area(shot, app.items("messageCopied").first()), 150) > 10);
+        // A new message isn't shown as copied.
+        app.reader.clearError();
+        QTRY_COMPARE(app.items("messageBanner").size(), 0);
+        app.reader.open(dir.filePath("other.epub"));
+        QTRY_COMPARE(app.items("messageBanner").size(), 1);
+        QCOMPARE(app.items("messageCopied").size(), 0);
+    }
+
     void libraryRemoveButtonDrawsItsCrossCentred() {
         QTemporaryDir dir;
         AppWindow app(dir.path());

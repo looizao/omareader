@@ -193,6 +193,8 @@ public:
     // A passage of the open chapter, and the same copied to the clipboard.
     Q_INVOKABLE QString passage(int paragraph, int start, int endParagraph, int end) const;
     Q_INVOKABLE void copyPassage(int paragraph, int start, int endParagraph, int end) const;
+    // Puts any text on the clipboard, such as an error to paste elsewhere.
+    Q_INVOKABLE void copyText(const QString &text) const;
     Q_INVOKABLE void exportAudio();
     // Roughly how long the whole book takes to hear at this speed.
     Q_INVOKABLE int audioMinutes(double speed) const;
