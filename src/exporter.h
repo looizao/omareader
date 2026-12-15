@@ -1,5 +1,6 @@
 #pragma once
 
+#include "audiocache.h"
 #include "book.h"
 #include "synthesizer.h"
 
@@ -86,6 +87,8 @@ public:
     static QString defaultFolder();
 
     bool start(BookPtr book, const Options &options);
+    // Sentences already heard, or made by the server, come from here.
+    void setAudioCache(AudioCache *cache) { m_cache = cache; }
     Q_INVOKABLE void cancel();
     Q_INVOKABLE void clearError();
     Q_INVOKABLE void clearResult();
@@ -150,6 +153,7 @@ private:
     std::unique_ptr<QTemporaryDir> m_work;
     QString m_cover;
     std::unique_ptr<Synthesizer> m_synth;
+    AudioCache *m_cache = nullptr;
     std::unique_ptr<QProcess> m_encoder;
     std::unique_ptr<QProcess> m_joiner;
     int m_track = -1;

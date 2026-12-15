@@ -39,6 +39,7 @@
 
 #include "annotations.h"
 #include "article.h"
+#include "audiocache.h"
 #include "audioplayer.h"
 #include "book.h"
 #include "bookloader.h"
@@ -168,6 +169,44 @@ public:
     ProgressSync progressSync{&catalogs};
     QQmlApplicationEngine engine;
     QQuickWindow *window = nullptr;
+};
+
+// A voice for testing the cache: says each line as a tone, one tenth of a
+// second per word, and remembers which lines it was asked for.
+class ToneSynthesizer : public Synthesizer {
+public:
+    QString engine() const override { return Engine::Kokoro; }
+    bool start(const SynthesisOptions &, const QList<Line> &lines) override {
+        asked.append(lines);
+        m_running = true;
+        QTimer::singleShot(0, this, [this, lines] {
+            for (const Line &line : lines) {
+                SpokenSentence s;
+                const QStringList words = line.text.split(' ', Qt::SkipEmptyParts);
+                s.audio.sampleRate = SampleRate;
+                const int frames = int(words.size()) * SampleRate / 10;
+                s.audio.samples.resize(frames * qsizetype(sizeof(float)));
+                float *data = reinterpret_cast<float *>(s.audio.samples.data());
+                for (int i = 0; i < frames; ++i)
+                    data[i] = 0.4f * float(std::sin(2 * M_PI * 220.0 * i / SampleRate));
+                for (int w = 0; w < words.size(); ++w)
+                    s.words.append({words.at(w), w * 0.1, w * 0.1 + 0.08});
+                emit sentenceReady(line.id, s);
+            }
+            m_running = false;
+            emit finished(true, {});
+        });
+        return true;
+    }
+    void stop() override { m_running = false; }
+    void setHeld(bool held) override { m_held = held; }
+    bool isRunning() const override { return m_running; }
+    bool isHeld() const override { return m_held; }
+    QList<Line> asked;
+
+private:
+    bool m_running = false;
+    bool m_held = false;
 };
 
 // Where the light marks inside a round control sit: the bounding box of the
@@ -2253,7 +2292,7 @@ private slots:
                                    "src/LibraryView.qml", "src/CollectionPicker.qml",
                                    "src/CollectionDialog.qml", "src/stats.cpp",
                                    "src/LanguageNotice.qml", "src/CatalogView.qml", "src/CatalogDialog.qml",
-                                   "src/catalogs.cpp", "src/SyncNotice.qml"}) {
+                                   "src/catalogs.cpp", "src/SyncNotice.qml", "src/audiocache.cpp"}) {
             QFile source(QString(OMAREADER_SOURCE) + "/" + name);
             QVERIFY(source.open(QIODevice::ReadOnly));
             const QString text = QString::fromUtf8(source.readAll());
@@ -5059,6 +5098,224 @@ private slots:
         QTest::mouseClick(app.window, Qt::LeftButton, {}, accept->mapToScene(QPointF(accept->width() / 2, accept->height() / 2)).toPoint());
         QTRY_COMPARE(app.items("syncNotice").size(), 0);
         QCOMPARE(app.reader.chapter(), app.reader.chapterCount() - 1);
+    }
+
+    // The audio of sentences already heard, kept on disk.
+
+    void audioCacheKeepsSentencesExactly() {
+        SpokenSentence sentence;
+        sentence.audio.sampleRate = Synthesizer::SampleRate;
+        const int frames = 29617; // not a whole number of Opus frames
+        sentence.audio.samples.resize(frames * qsizetype(sizeof(float)));
+        float *data = reinterpret_cast<float *>(sentence.audio.samples.data());
+        for (int i = 0; i < frames; ++i)
+            data[i] = 0.5f * float(std::sin(2 * M_PI * 180.0 * i / Synthesizer::SampleRate));
+        sentence.words = {{"Hello", 0.0, 0.4}, {"Ünïcode", 0.45, 1.1}};
+        const QByteArray record = AudioCache::encode("line-key", sentence, 1.25);
+        // Opus keeps a second of speech in a few kilobytes.
+        QVERIFY(record.size() < 6000);
+        QByteArray line;
+        AudioCache::Entry entry;
+        QVERIFY(AudioCache::decode(record, &line, &entry));
+        QCOMPARE(line, QByteArray("line-key"));
+        QCOMPARE(entry.speed, 1.25);
+        QCOMPARE(entry.sentence.audio.frames(), qint64(frames));
+        QCOMPARE(entry.sentence.words.size(), 2);
+        QCOMPARE(entry.sentence.words.at(1).word, QString("Ünïcode"));
+        QVERIFY(qAbs(entry.sentence.words.at(1).end - 1.1) < 1e-6);
+        // Lined up with the original, not shifted by the codec's delay.
+        const float *back = reinterpret_cast<const float *>(entry.sentence.audio.samples.constData());
+        double error = 0, signal = 0;
+        for (int i = 2000; i < frames - 2000; ++i) {
+            error += (back[i] - data[i]) * (back[i] - data[i]);
+            signal += data[i] * data[i];
+        }
+        QVERIFY2(10 * std::log10(signal / error) > 12, qPrintable(QString::number(10 * std::log10(signal / error))));
+        // A damaged record is refused.
+        QByteArray damaged = record;
+        damaged[damaged.size() / 2] = char(damaged.at(damaged.size() / 2) ^ 0x55);
+        QVERIFY(!AudioCache::decode(damaged, &line, &entry));
+    }
+
+    void audioCacheFindsWhatItKeptAfterARestart() {
+        QTemporaryDir dir;
+        SpokenSentence sentence;
+        sentence.audio.sampleRate = Synthesizer::SampleRate;
+        sentence.audio.samples = QByteArray(4800 * qsizetype(sizeof(float)), '\0');
+        sentence.words = {{"Hi", 0, 0.1}};
+        VoiceSettings voice = VoiceSettings::recommended(Engine::Kokoro);
+        const QString key = AudioCache::voiceKey(voice);
+        // Speed and volume don't change which audio fits; the voice does.
+        VoiceSettings faster = voice;
+        faster.speed = 1.5;
+        QVERIFY(faster.set("volume", 60));
+        QCOMPARE(AudioCache::voiceKey(faster), key);
+        VoiceSettings other = voice;
+        other.voice = "am_adam";
+        QVERIFY(AudioCache::voiceKey(other) != key);
+        // Nor do two lines with the same text read in different voices.
+        Synthesizer::Line plain{0, "“Hi,” she said."};
+        Synthesizer::Line split{0, "“Hi,” she said.", {{"“Hi,”", true}, {"she said.", false}}};
+        QVERIFY(AudioCache::lineKey(plain) != AudioCache::lineKey(split));
+
+        {
+            AudioCache cache(dir.path());
+            QVERIFY(cache.store("book1", key, "one", sentence, 1.0, 0.5));
+            QVERIFY(cache.store("book1", key, "two", sentence, 1.0, 1.0));
+            QCOMPARE(cache.count("book1", key), 2);
+            QVERIFY(cache.size("book1") > 0);
+        }
+        // A record cut short, as when the app stopped while writing it.
+        QFile pack(AudioCache(dir.path()).packPath("book1", key));
+        QVERIFY(pack.open(QIODevice::Append));
+        pack.write(QByteArray("OMAS\xff\x00\x00\x00", 8));
+        pack.close();
+
+        AudioCache cache(dir.path());
+        QCOMPARE(cache.count("book1", key), 2);
+        AudioCache::Entry entry;
+        QVERIFY(cache.find("book1", key, "one", &entry));
+        // Kept at full volume: the gain it was made at is taken out.
+        QCOMPARE(entry.sentence.audio.frames(), qint64(4800));
+        QVERIFY(!cache.find("book1", key, "three", &entry));
+        QVERIFY(cache.store("book1", key, "three", sentence, 1.0, 1.0));
+        QVERIFY(AudioCache(dir.path()).contains("book1", key, "three"));
+
+        cache.remember("book1", "/books/one.epub");
+        cache.forgetPath("/books/one.epub");
+        QCOMPARE(cache.size("book1"), qint64(0));
+        QVERIFY(!cache.contains("book1", key, "one"));
+    }
+
+    void cachedSynthesizerAsksTheVoiceOnlyForWhatIsNew() {
+        QTemporaryDir dir;
+        AudioCache cache(dir.path());
+        auto *tone = new ToneSynthesizer;
+        CachedSynthesizer synth(std::unique_ptr<Synthesizer>(tone), &cache);
+        synth.setBook("book-fingerprint");
+        SynthesisOptions options;
+        options.voice = VoiceSettings::recommended(Engine::Kokoro);
+        QHash<int, SpokenSentence> heard;
+        int finished = 0;
+        connect(&synth, &Synthesizer::sentenceReady, this, [&](int id, const SpokenSentence &s) { heard.insert(id, s); });
+        connect(&synth, &Synthesizer::finished, this, [&] { ++finished; });
+        const QList<Synthesizer::Line> lines{{0, "One two three."}, {1, "Four five."}, {2, "Six."}};
+
+        QVERIFY(synth.start(options, lines));
+        QTRY_COMPARE(finished, 1);
+        QCOMPARE(tone->asked.size(), 3);
+        QCOMPARE(heard.size(), 3);
+        QCOMPARE(synth.hits(), 0);
+
+        // Again, and one sentence more: the voice is asked only for the new one.
+        heard.clear();
+        tone->asked.clear();
+        QVERIFY(synth.start(options, lines + QList<Synthesizer::Line>{{3, "Seven eight."}}));
+        QTRY_COMPARE(finished, 2);
+        QCOMPARE(tone->asked.size(), 1);
+        QCOMPARE(tone->asked.first().text, QString("Seven eight."));
+        QCOMPARE(heard.size(), 4);
+        QCOMPARE(synth.hits(), 3);
+        QCOMPARE(heard.value(0).audio.frames(), qint64(3 * Synthesizer::SampleRate / 10));
+        QCOMPARE(heard.value(0).words.size(), 3);
+
+        // Twice as fast: the kept audio is played faster, its words timed to match.
+        options.voice.speed = 2.0;
+        heard.clear();
+        QVERIFY(synth.start(options, lines.mid(0, 1)));
+        QTRY_COMPARE(finished, 3);
+        QVERIFY(qAbs(heard.value(0).audio.frames() - 3 * Synthesizer::SampleRate / 20) < 300);
+        QVERIFY(qAbs(heard.value(0).words.at(2).start - 0.1) < 1e-6);
+
+        // Held, nothing more comes until it is let go.
+        options.voice.speed = 1.0;
+        heard.clear();
+        QVERIFY(synth.start(options, lines));
+        synth.setHeld(true);
+        QTest::qWait(100);
+        const int whileHeld = int(heard.size());
+        QVERIFY(whileHeld < 3);
+        synth.setHeld(false);
+        QTRY_COMPARE(heard.size(), 3);
+    }
+
+    void narratorReplaysWhatItHeardWithoutTheVoice() {
+        QSettings().remove("voice");
+        QTemporaryDir dir;
+        const QString log = dir.filePath("koko.log");
+        qputenv("FAKE_KOKO_LOG", log.toUtf8());
+        AudioCache cache(dir.filePath("audio"));
+        Narrator narrator;
+        narrator.setAudioCache(&cache);
+        // OMAREADER_REAL_KOKO and OMAREADER_REAL_MODELS run it with the real
+        // voice, to check by hand; the suite uses the fake one.
+        if (qEnvironmentVariableIsEmpty("OMAREADER_REAL_KOKO"))
+            narrator.setOverrides(fakeKoko(dir).binary, dir.path());
+        else
+            narrator.setOverrides(qEnvironmentVariable("OMAREADER_REAL_KOKO"), qEnvironmentVariable("OMAREADER_REAL_MODELS"));
+        Book book;
+        book.path = dir.filePath("book.epub");
+        book.fingerprint = "0123456789abcdef";
+        book.chapters = {{"One", {{"Hello there. Then she left.", 0}}}};
+        book.segment();
+        narrator.setBook(std::make_shared<Book>(book));
+        narrator.play(0);
+        const bool playing = narrator.state() != Narrator::Stopped;
+        if (playing) {
+            QTRY_COMPARE_WITH_TIMEOUT(cache.count(book.fingerprint, AudioCache::voiceKey(narrator.synthesisOptions().voice)), 2, 10000);
+            narrator.stop();
+            QFile::remove(log);
+            // Played again, it all comes from what was kept: the voice never runs.
+            narrator.play(0);
+            QTRY_VERIFY(narrator.queuedFramesForTests() > 0);
+            QTest::qWait(200);
+            QVERIFY(!QFileInfo::exists(log));
+            QVERIFY(narrator.keptAudio() > 0);
+            narrator.stop();
+            narrator.clearKeptAudio();
+            QCOMPARE(narrator.keptAudio(), qint64(0));
+        }
+        qunsetenv("FAKE_KOKO_LOG");
+        narrator.setOverrides({}, {});
+        QSettings().remove("voice");
+        if (!playing)
+            QSKIP("There is no audio output to read aloud through.");
+    }
+
+    void settingsShowTheAudioKeptForTheBook() {
+        QSettings().remove("voice");
+        QTemporaryDir dir;
+        AppWindow app(dir.path());
+        AudioCache cache(dir.filePath("audio"));
+        app.narrator.setAudioCache(&cache);
+        QVERIFY(app.show({1100, 1900}));
+        QVERIFY(app.reader.addText("Kept", "Some text to read."));
+        QTRY_VERIFY(app.reader.hasBook());
+        QObject *panel = app.window->findChild<QObject *>("settingsPanel");
+        QVERIFY(panel);
+        QMetaObject::invokeMethod(panel, "open");
+        QTRY_VERIFY(panel->property("opened").toBool());
+        // Nothing kept yet: nothing to say.
+        QCOMPARE(app.items("keptAudioRow").size(), 0);
+
+        SpokenSentence sentence;
+        sentence.audio.sampleRate = Synthesizer::SampleRate;
+        sentence.audio.samples = QByteArray(48000 * qsizetype(sizeof(float)), '\0');
+        const BookPtr book = app.reader.book();
+        const QString voice = AudioCache::voiceKey(app.narrator.synthesisOptions().voice);
+        QVERIFY(cache.store(book->fingerprint, voice, "line", sentence, 1.0, 1.0));
+        app.narrator.setBook(book); // as the narrator hears of a new sentence
+        QTRY_COMPARE(app.items("keptAudioRow").size(), 1);
+        QQuickItem *label = app.items("keptAudioLabel").first();
+        QVERIFY(label->property("text").toString().contains("MB"));
+        const QImage shot = app.grab("settings-kept-audio");
+        QVERIFY(brightPixels(shot, app.area(shot, label), 90) > 20);
+
+        QQuickItem *clear = app.items("clearKeptAudio").first();
+        QTest::mouseClick(app.window, Qt::LeftButton, {}, clear->mapToScene(QPointF(clear->width() / 2, clear->height() / 2)).toPoint());
+        QTRY_COMPARE(app.items("keptAudioRow").size(), 0);
+        QCOMPARE(cache.size(book->fingerprint), qint64(0));
+        QSettings().remove("voice");
     }
 
     void webImportFetchesOnlyThePage() {

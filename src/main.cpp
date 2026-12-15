@@ -65,6 +65,10 @@ int main(int argc, char *argv[]) {
     Reader reader(&library, &narrator, &picker);
     Exporter exporter;
     exporter.setPicker(&picker);
+    exporter.setAudioCache(narrator.audioCache());
+    // A book's kept audio goes when the book leaves the library.
+    QObject::connect(&library, &Library::removed, &narrator,
+                     [&narrator](const QString &path) { narrator.audioCache()->forgetPath(path); });
     reader.setExporter(&exporter);
     Annotations annotations;
     annotations.setPicker(&picker);

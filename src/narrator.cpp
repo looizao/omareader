@@ -90,9 +90,30 @@ void Narrator::setBook(BookPtr book) {
     m_book = std::move(book);
     m_sentence = -1;
     m_word = -1;
+    if (m_cached)
+        m_cached->setBook(bookKey());
+    if (m_book)
+        m_cache->remember(bookKey(), m_book->path);
     emit positionChanged();
     emit wordChanged();
+    emit keptAudioChanged();
     updateLanguageSuggestion();
+}
+
+qint64 Narrator::keptAudio() const { return m_book ? m_cache->size(bookKey()) : 0; }
+
+void Narrator::clearKeptAudio() {
+    if (!m_book)
+        return;
+    m_cache->clear(bookKey());
+    m_cache->remember(bookKey(), m_book->path);
+    emit keptAudioChanged();
+}
+
+void Narrator::setAudioCache(AudioCache *cache) {
+    m_cache = cache ? cache : &m_ownCache;
+    m_synth.reset();
+    m_cached = nullptr;
 }
 
 namespace {
@@ -531,7 +552,12 @@ void Narrator::ensureSynthesizer() {
     if (m_synth && m_synth->engine() == m_settings.engine
         && m_synth->readsDialogue() == !m_settings.dialogue().isEmpty())
         return;
-    m_synth = Synthesizer::forVoice(m_settings);
+    // What has been heard before comes from the cache; the rest from the
+    // voice, and is kept as it arrives.
+    auto cached = std::make_unique<CachedSynthesizer>(Synthesizer::forVoice(m_settings), m_cache);
+    cached->setBook(bookKey());
+    m_cached = cached.get();
+    m_synth = std::move(cached);
     connect(m_synth.get(), &Synthesizer::sentenceReady, this, &Narrator::onSentenceReady);
     connect(m_synth.get(), &Synthesizer::sentenceFailed, this, [this](int id) { onSentenceFailed(id); });
     connect(m_synth.get(), &Synthesizer::finished, this, &Narrator::onRunFinished);
@@ -593,6 +619,7 @@ void Narrator::onSentenceReady(int id, const SpokenSentence &sentence) {
                                        sentence.words, ready.audio.seconds());
     m_ready.insert(id, ready);
     appendReady();
+    emit keptAudioChanged();
 }
 
 void Narrator::onSentenceFailed(int id) {

@@ -539,5 +539,9 @@
   "Read from an OPDS library such as Kavita": "Ler de uma biblioteca OPDS como o Kavita",
   "Kavita has you further on, at %1% (%2).": "O Kavita tem você mais adiante, em %1% (%2).",
   "Go there": "Ir para lá",
-  "Stay here": "Ficar aqui"
+  "Stay here": "Ficar aqui",
+  "Audio kept for this book: %1 MB": "Áudio guardado deste livro: %1 MB",
+  "Clear": "Limpar",
+  "Heard sentences play at once from what is kept; cleared, the voice makes them again": "Frases já ouvidas tocam na hora a partir do que está guardado; se limpar, a voz as faz de novo",
+  "The kept audio for this sentence was damaged.": "O áudio guardado desta frase estava danificado."
 }

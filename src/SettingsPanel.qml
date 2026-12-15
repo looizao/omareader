@@ -190,6 +190,32 @@ Drawer {
                 }
                 Item { Layout.fillWidth: true }
             }
+            // The open book's audio kept on disk, which makes jumping back
+            // instant; clearing it only means the voice makes it again.
+            RowLayout {
+                objectName: "keptAudioRow"
+                Layout.fillWidth: true
+                Layout.leftMargin: 16
+                Layout.rightMargin: 16
+                visible: reader.hasBook && narrator.keptAudio > 0
+                spacing: 8
+                Label {
+                    objectName: "keptAudioLabel"
+                    Layout.fillWidth: true
+                    text: qsTr("Audio kept for this book: %1 MB").arg(Math.max(0.1, narrator.keptAudio / 1048576).toLocaleString(Qt.locale(), 'f', 1))
+                    color: Colors.muted
+                    font.pixelSize: 12
+                    wrapMode: Text.Wrap
+                }
+                Button {
+                    objectName: "clearKeptAudio"
+                    flat: true
+                    text: qsTr("Clear")
+                    onClicked: narrator.clearKeptAudio()
+                    ToolTip.visible: hovered
+                    ToolTip.text: qsTr("Heard sentences play at once from what is kept; cleared, the voice makes them again")
+                }
+            }
             Label {
                 Layout.fillWidth: true
                 Layout.leftMargin: 16

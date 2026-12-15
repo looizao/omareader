@@ -253,6 +253,19 @@ such as a PDF footnote at the end of a chapter, still gets its pause.
 Exports leave exactly the same silences as reading aloud, so each chapter
 of an exported audiobook ends with the chapter pause.
 
+### Audio kept for what you've heard
+
+Every sentence the voice reads is kept on disk, compressed as Opus (about
+14 MB an hour of speech), under `~/.local/share/omareader/omareader/audio`.
+Going back to anything already heard, or reading a book again, plays at
+once instead of waiting for the voice. The audio is found by exactly what
+the voice was given, so a sentence whose text or pronunciation changed is
+made again, and a different voice or tuning keeps its own. Speed and volume
+are applied as it plays, so changing them keeps what was kept; exports use
+it too. The voice settings (A) say how much is kept for the open book, with
+a button to clear it, and a book's audio goes when the book leaves the
+library.
+
 ### Dialogue in a second voice
 
 Stories are easier to follow by ear when the characters don't sound like
@@ -554,6 +567,11 @@ omareader skill install                  # agent skill for ~/.claude/skills
   audio plus its word timings, which narration, the preview and exports all
   use. It applies the speed (Qwen3-TTS is time-stretched, its word times
   scaled to match) and the volume.
+- `src/audiocache.cpp` keeps each heard sentence as an Opus record, with
+  its words and their times, in one growing pack per book and voice, found
+  by a hash of what the voice was given. `CachedSynthesizer` wraps the
+  voice: kept sentences come from the pack, only as fast as the listener
+  needs them, and the rest from the voice, kept as they arrive.
 - `src/dialogue.cpp` finds where characters speak, from quotation marks and
   dialogue dashes, and cuts sentences where speech starts and stops; the
   synthesizer reads those pieces in two voices of the same engine and joins

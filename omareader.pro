@@ -21,6 +21,7 @@ INCLUDEPATH += $$OUT_PWD
 HEADERS += \
     src/annotations.h \
     src/article.h \
+    src/audiocache.h \
     src/audioplayer.h \
     src/book.h \
     src/bookloader.h \
@@ -57,6 +58,7 @@ SOURCES += \
     src/main.cpp \
     src/annotations.cpp \
     src/article.cpp \
+    src/audiocache.cpp \
     src/audioplayer.cpp \
     src/book.cpp \
     src/bookloader.cpp \
@@ -102,3 +104,6 @@ LIBS += -lz
 # their keys.
 CONFIG += link_pkgconfig
 PKGCONFIG += libsecret-1
+
+# Opus keeps the audio of sentences already heard small on disk.
+PKGCONFIG += opus

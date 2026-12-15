@@ -1,5 +1,6 @@
 #pragma once
 
+#include "audiocache.h"
 #include "audioplayer.h"
 #include "book.h"
 #include "kokoro.h"
@@ -118,6 +119,8 @@ class Narrator : public QObject {
     // targetEngineName, targetVoice, targetVoiceName, installCommand}.
     // Empty when they match, nothing is known, or it was dismissed.
     Q_PROPERTY(QVariantMap languageSuggestion READ languageSuggestion NOTIFY languageSuggestionChanged)
+    // The bytes of the open book's audio kept on disk, every voice together.
+    Q_PROPERTY(qint64 keptAudio READ keptAudio NOTIFY keptAudioChanged)
 
 public:
     enum State { Stopped, Preparing, Playing, Paused };
@@ -203,6 +206,13 @@ public:
     Q_INVOKABLE void acceptLanguageSuggestion();
     // Stops suggesting a voice for the open book, for good.
     Q_INVOKABLE void dismissLanguageSuggestion();
+    qint64 keptAudio() const;
+    // Forgets the open book's kept audio; the voice makes it again as needed.
+    Q_INVOKABLE void clearKeptAudio();
+    // Where heard sentences are kept; shared with exports and the server's
+    // downloads.
+    void setAudioCache(AudioCache *cache);
+    AudioCache *audioCache() const { return m_cache; }
     // For tests: counts listening time as the voice would, with no audio.
     void listenForTests(qint64 ms);
     // For tests: puts the narration at a word in a state, with no audio, so
@@ -233,6 +243,7 @@ signals:
     void finishedBook();
     void sleepChanged();
     void languageSuggestionChanged();
+    void keptAudioChanged();
     // The sleep timer paused the narration.
     void fellAsleep();
     // This much more of the book's audio was played, counted from the frames
@@ -289,6 +300,10 @@ private:
     mutable std::optional<QwenHardware> m_hardware;
     QString m_binaryOverride, m_modelOverride;
     std::unique_ptr<Synthesizer> m_synth;
+    // The narration's synthesizer as the cache wraps it.
+    CachedSynthesizer *m_cached = nullptr;
+    AudioCache m_ownCache;
+    AudioCache *m_cache = &m_ownCache;
     AudioPlayer m_player;
     QTimer m_ticker;
     QTimer m_restartTimer;

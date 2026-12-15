@@ -305,6 +305,14 @@ bool Exporter::start(BookPtr book, const Options &options) {
     m_options.synthesis.background = true;
     m_options.synthesis.preview = false;
     m_synth = Synthesizer::forVoice(m_options.synthesis.voice);
+    // Sentences already heard, or made by a server, need no voice; an export
+    // reads them but keeps nothing of its own.
+    if (m_cache) {
+        auto cached = std::make_unique<CachedSynthesizer>(std::move(m_synth), m_cache);
+        cached->setBook(m_book->fingerprint.isEmpty() ? m_book->path : m_book->fingerprint);
+        cached->setStoring(false);
+        m_synth = std::move(cached);
+    }
     connect(m_synth.get(), &Synthesizer::sentenceReady, this, &Exporter::onSentenceReady);
     connect(m_synth.get(), &Synthesizer::sentenceFailed, this, [this](int id) {
         m_failed.insert(id);
