@@ -1,4 +1,11 @@
 #include "cli.h"
+#include <QNetworkReply>
+#include <QNetworkAccessManager>
+#include <QStandardPaths>
+#include <QSaveFile>
+#include <QNetworkInterface>
+#include "httpserver.h"
+#include "preprocessserver.h"
 
 #include "annotations.h"
 #include "bookloader.h"
@@ -968,6 +975,139 @@ int skill(const QStringList &arguments) {
 
 namespace Cli {
 
+// The addresses another computer on the network can reach this one at.
+QStringList networkAddresses(quint16 port) {
+    QStringList out;
+    for (const QHostAddress &a : QNetworkInterface::allAddresses())
+        if (!a.isLoopback() && a.protocol() == QAbstractSocket::IPv4Protocol && HttpServer::isPrivate(a))
+            out << a.toString() + ":" + QString::number(port);
+    return out;
+}
+
+int serve(const QStringList &arguments) {
+    Command command("serve", "Read books aloud ahead of time for your other computers: a pre-processing server.");
+    command.parser.addOption({"port", "The port to listen on (7373)", "port", "7373"});
+    command.parser.addOption({"lan", "Accept your local network and tailnet too, not only this computer"});
+    command.parser.addOption({"install", "Run it in the background, now and at every login (a systemd user service)"});
+    command.parser.addOption({"uninstall", "Stop the background service and remove it"});
+    if (!command.parse(arguments))
+        return command.parser.isSet("help") ? 0 : 1;
+    bool ok = false;
+    const int port = command.parser.value("port").toInt(&ok);
+    if (!ok || port < 1 || port > 65535)
+        return fail("Use a port between 1 and 65535.");
+    const bool lan = command.parser.isSet("lan");
+    const QString unitPath = QStandardPaths::writableLocation(QStandardPaths::ConfigLocation) + "/systemd/user/omareader-serve.service";
+    auto systemctl = [](const QStringList &args) {
+        QProcess p;
+        p.start("systemctl", QStringList{"--user"} + args);
+        p.waitForFinished(30000);
+        return p.exitStatus() == QProcess::NormalExit && p.exitCode() == 0;
+    };
+    if (command.parser.isSet("uninstall")) {
+        systemctl({"disable", "--now", "omareader-serve.service"});
+        QFile::remove(unitPath);
+        systemctl({"daemon-reload"});
+        out() << "Removed the omareader serve service." << Qt::endl;
+        return 0;
+    }
+    if (command.parser.isSet("install")) {
+        QDir().mkpath(QFileInfo(unitPath).absolutePath());
+        QSaveFile file(unitPath);
+        if (!file.open(QIODevice::WriteOnly))
+            return fail("Could not write " + unitPath);
+        file.write(PreprocessServer::unit(QCoreApplication::applicationFilePath(), lan, quint16(port)).toUtf8());
+        if (!file.commit())
+            return fail("Could not write " + unitPath);
+        if (!systemctl({"daemon-reload"}) || !systemctl({"enable", "--now", "omareader-serve.service"}))
+            return fail("Wrote " + unitPath + ", but systemctl --user could not start it.");
+        out() << "omareader serve runs in the background now, and at every login." << Qt::endl
+              << "Pair a computer with: omareader pair" << Qt::endl;
+        return 0;
+    }
+    PreprocessServer server;
+    QString error;
+    if (!server.start(quint16(port), lan, &error))
+        return fail("Could not listen on port " + QString::number(port) + ": " + error);
+    out() << "omareader serve: listening on port " << server.port()
+          << (lan ? " for this computer and your local network." : " for this computer only (add --lan for your network).")
+          << Qt::endl;
+    if (lan)
+        for (const QString &address : networkAddresses(server.port()))
+            out() << "  " << address << Qt::endl;
+    out() << "Pair a computer with: omareader pair" << Qt::endl;
+    out().flush();
+    return QCoreApplication::exec();
+}
+
+int pair(const QStringList &arguments) {
+    Command command("pair", "Print a code to pair another computer with this one's pre-processing server.");
+    command.parser.addOption({"list", "List the paired computers"});
+    command.parser.addOption({"revoke", "Unpair a computer, by name", "name"});
+    command.json();
+    if (!command.parse(arguments))
+        return command.parser.isSet("help") ? 0 : 1;
+    QFile runtime(PreprocessServer::runtimeFile());
+    if (!runtime.open(QIODevice::ReadOnly))
+        return fail("omareader serve isn't running here. Start it first (omareader serve --lan, or --install).");
+    const QJsonObject about = QJsonDocument::fromJson(runtime.readAll()).object();
+    const int port = about.value("port").toInt();
+    const QByteArray admin = about.value("admin").toString().toLatin1();
+    QNetworkAccessManager network;
+    auto call = [&](const QByteArray &method, const QString &path, const QJsonObject &body, QJsonObject *answer) {
+        QNetworkRequest r(QUrl("http://127.0.0.1:" + QString::number(port) + path));
+        r.setRawHeader("Authorization", "Bearer " + admin);
+        r.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
+        r.setTransferTimeout(10000);
+        QNetworkReply *reply = network.sendCustomRequest(r, method, QJsonDocument(body).toJson(QJsonDocument::Compact));
+        QEventLoop loop;
+        QObject::connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
+        loop.exec();
+        *answer = QJsonDocument::fromJson(reply->readAll()).object();
+        const bool ok = reply->error() == QNetworkReply::NoError;
+        reply->deleteLater();
+        return ok;
+    };
+    QJsonObject answer;
+    if (command.parser.isSet("revoke")) {
+        const QString name = command.parser.value("revoke");
+        if (!call("POST", "/admin/revoke", {{"device", name}}, &answer))
+            return fail("No paired computer is called " + name + ".");
+        out() << "Unpaired " << name << "." << Qt::endl;
+        return 0;
+    }
+    if (command.parser.isSet("list")) {
+        if (!call("GET", "/admin/devices", {}, &answer))
+            return fail("omareader serve didn't answer. Is it running?");
+        if (command.parser.isSet("json")) {
+            printJson(answer);
+            return 0;
+        }
+        const QJsonArray devices = answer.value("devices").toArray();
+        if (devices.isEmpty())
+            out() << "No computer is paired yet." << Qt::endl;
+        for (const QJsonValue &d : devices)
+            out() << d.toObject().value("name").toString() << "  (last seen "
+                  << d.toObject().value("seen").toString() << ")" << Qt::endl;
+        return 0;
+    }
+    if (!call("POST", "/admin/pairing", {}, &answer))
+        return fail("omareader serve didn't answer. Is it running?");
+    if (command.parser.isSet("json")) {
+        printJson(answer);
+        return 0;
+    }
+    out() << "Pairing code: " << answer.value("code").toString() << Qt::endl
+          << "It works once, for " << answer.value("minutes").toInt() << " minutes. In omareader on the other computer,"
+          << Qt::endl << "open Libraries, then Server, and give this server's address:" << Qt::endl;
+    const QStringList addresses = networkAddresses(quint16(port));
+    if (addresses.isEmpty())
+        out() << "  127.0.0.1:" << port << " (this computer only; start omareader serve with --lan for others)" << Qt::endl;
+    for (const QString &address : addresses)
+        out() << "  " << address << Qt::endl;
+    return 0;
+}
+
 QString usage() {
     return "Usage: omareader [book]\n"
            "       omareader <command> [options]\n\n"
@@ -987,11 +1127,13 @@ QString usage() {
            "  setup --dictionary eng-por      Install a FreeDict dictionary (uses the network)\n"
            "  voices [--engine E] [--json]    List an engine's voices, languages and tuning\n"
            "  skill [install]                 Print the skill for coding agents, or install it\n"
+           "  serve [--lan] [--install]       Read books aloud ahead of time for your other computers\n"
+           "  pair [--list] [--revoke NAME]   Print a code to pair a computer with this server\n"
            "  version                         Print the version\n";
 }
 
 bool isCommand(const QString &word) {
-    return QStringList{"info", "text", "rsvp", "notes", "export", "fetch", "doctor", "setup", "voices", "lookup", "dictionaries", "pronounce", "skill", "help", "--help", "-h", "version", "--version"}
+    return QStringList{"info", "text", "rsvp", "notes", "export", "fetch", "doctor", "setup", "voices", "lookup", "dictionaries", "pronounce", "skill", "serve", "pair", "help", "--help", "-h", "version", "--version"}
         .contains(word);
 }
 
@@ -1011,6 +1153,8 @@ int run(const QStringList &arguments) {
     if (command == "dictionaries") return dictionaries(rest);
     if (command == "pronounce") return pronounce(rest);
     if (command == "skill") return skill(rest);
+    if (command == "serve") return serve(rest);
+    if (command == "pair") return pair(rest);
     if (command == "version" || command == "--version") {
         out() << "omareader " << QCoreApplication::applicationVersion() << Qt::endl;
         return 0;

@@ -23,12 +23,22 @@ ApplicationWindow {
     property bool catalogsShown: false
 
     readonly property string message: reader.error !== "" ? reader.error
-                                    : narrator.error !== "" ? narrator.error : exporter.error
+                                    : narrator.error !== "" ? narrator.error
+                                    : exporter.error !== "" ? exporter.error : serverDialog.opened ? "" : server.error
+
+    // Sends a book to the pre-processing server, or asks to pair one first.
+    function preprocess(path, sentence) {
+        if (!server.paired)
+            serverDialog.start()
+        else
+            server.preprocess(path, sentence)
+    }
 
     function dismissMessage() {
         reader.clearError()
         narrator.clearError()
         exporter.clearError()
+        server.clearError()
     }
 
     Shortcut { sequence: "?"; context: Qt.ApplicationShortcut; onActivated: win.helpVisible = !win.helpVisible }
@@ -46,6 +56,8 @@ ApplicationWindow {
                 pasteDialog.close()
             else if (urlDialog.opened)
                 urlDialog.dismiss()
+            else if (serverDialog.opened)
+                serverDialog.close()
             else if (!reader.hasBook && win.catalogsShown)
                 catalogView.handleEscape()
             else if (!reader.hasBook && libraryView.closeDialogs())
@@ -83,6 +95,7 @@ ApplicationWindow {
                 win.catalogsShown = true
                 catalogView.start()
             }
+            onServerRequested: path => win.preprocess(path, 0)
         }
 
         CatalogView {
@@ -91,6 +104,7 @@ ApplicationWindow {
             visible: !reader.hasBook && win.catalogsShown
             focus: visible
             onCloseRequested: win.catalogsShown = false
+            onServerRequested: serverDialog.start()
         }
 
         ReaderView {
@@ -99,6 +113,7 @@ ApplicationWindow {
             visible: reader.hasBook
             focus: visible
             onExportRequested: exportDialog.open()
+            onServerRequested: win.preprocess(reader.path, reader.sentence)
             onStatsRequested: statsPanel.toggle()
         }
 
@@ -306,6 +321,12 @@ ApplicationWindow {
         ExportDialog {
             id: exportDialog
             objectName: "exportDialog"
+        }
+
+        ServerDialog {
+            id: serverDialog
+            // The keys go back to what is on screen, not the field typed in.
+            onClosed: (reader.hasBook ? readerView : win.catalogsShown ? catalogView : libraryView).forceActiveFocus()
         }
 
         PasteDialog {

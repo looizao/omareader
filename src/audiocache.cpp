@@ -72,14 +72,24 @@ QString AudioCache::packPath(const QString &book, const QString &voice) const {
     return m_directory + "/" + folderName(book) + "/" + voice + ".pack";
 }
 
+QString AudioCache::serverPackPath(const QString &book, const QString &voice) const {
+    return m_directory + "/" + folderName(book) + "/" + voice + ".server.pack";
+}
+
 AudioCache::Pack &AudioCache::pack(const QString &book, const QString &voice) {
     const QString path = packPath(book, voice);
     Pack &p = m_packs[path];
     if (!p.loaded) {
         p.path = path;
+        p.serverPath = serverPackPath(book, voice);
         load(p);
     }
     return p;
+}
+
+void AudioCache::reload(const QString &book, const QString &voice) {
+    Pack &p = pack(book, voice);
+    load(p);
 }
 
 qint64 AudioCache::scan(const QByteArray &data,
@@ -105,8 +115,15 @@ qint64 AudioCache::scan(const QByteArray &data,
 void AudioCache::load(Pack &p) {
     p.loaded = true;
     p.index.clear();
-    QFile file(p.path);
-    if (!file.open(QIODevice::ReadWrite))
+    // The server's first, so this computer's own audio wins where both
+    // have a sentence.
+    loadFile(p.serverPath, 1, p.index, false);
+    loadFile(p.path, 0, p.index, true);
+}
+
+void AudioCache::loadFile(const QString &path, int which, QHash<QByteArray, Place> &index, bool truncate) {
+    QFile file(path);
+    if (!file.open(truncate ? QIODevice::ReadWrite : QIODevice::ReadOnly))
         return;
     // Only the records' heads are read: where each is and which line it holds.
     qint64 at = 0;
@@ -124,12 +141,12 @@ void AudioCache::load(Pack &p) {
         const qint64 size = 8 + qint64(total);
         if (total < 6 || at + size > end || keyLength > total)
             break;
-        p.index.insert(file.read(keyLength), {at, size});
+        index.insert(file.read(keyLength), {which, at, size});
         at += size;
     }
     // A record cut short when the app stopped goes, so new ones follow
-    // whole ones.
-    if (at < end)
+    // whole ones. The server's pack is only ever cut by its download.
+    if (truncate && at < end)
         file.resize(at);
 }
 
@@ -144,11 +161,11 @@ bool AudioCache::find(const QString &book, const QString &voice, const QByteArra
     const auto it = p.index.constFind(line);
     if (it == p.index.constEnd())
         return false;
-    QFile file(p.path);
-    if (!file.open(QIODevice::ReadOnly) || !file.seek(it->first))
+    QFile file(it->file == 0 ? p.path : p.serverPath);
+    if (!file.open(QIODevice::ReadOnly) || !file.seek(it->offset))
         return false;
     QByteArray key;
-    if (decode(file.read(it->second), &key, entry) && key == line)
+    if (decode(file.read(it->size), &key, entry) && key == line)
         return true;
     // A damaged record is forgotten; the voice makes the sentence again.
     p.index.remove(line);
@@ -165,7 +182,7 @@ bool AudioCache::store(const QString &book, const QString &voice, const QByteArr
     if (std::abs(gain - 1.0) > 1e-3)
         Speech::applyGain(&plain.audio, 1.0 / gain);
     Pack &p = pack(book, voice);
-    if (p.index.contains(line))
+    if (p.index.contains(line) && p.index.value(line).file == 0)
         return true;
     const QByteArray record = encode(line, plain, speed);
     if (record.isEmpty())
@@ -180,7 +197,7 @@ bool AudioCache::store(const QString &book, const QString &voice, const QByteArr
         file.resize(at);
         return false;
     }
-    p.index.insert(line, {at, record.size()});
+    p.index.insert(line, {0, at, record.size()});
     return true;
 }
 

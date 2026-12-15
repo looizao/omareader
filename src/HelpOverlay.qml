@@ -40,6 +40,7 @@ Rectangle {
         ["N", qsTr("Add pasted text to the library")],
         ["U", qsTr("Add a web page to the library")],
         ["L", qsTr("Read from an OPDS library such as Kavita")],
+        ["P", qsTr("In the library: pre-process the selected book on your server")],
         ["Delete", qsTr("Remove the selected book from the library")],
         ["C", qsTr("Put the selected book in collections")],
         ["[ / ]", qsTr("Previous / next collection")],
@@ -99,7 +100,7 @@ Rectangle {
                         Layout.alignment: Qt.AlignTop
                         columns: 2
                         columnSpacing: 24
-                        rowSpacing: 6
+                        rowSpacing: 4
                         Repeater {
                             model: table.modelData.length * 2
                             Label {

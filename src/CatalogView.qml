@@ -9,6 +9,7 @@ FocusScope {
     id: root
 
     signal closeRequested()
+    signal serverRequested()
 
     readonly property bool keysFree: root.visible && !addDialog.opened && !removeDialog.opened
 
@@ -102,6 +103,15 @@ FocusScope {
                 font.family: "serif"
                 font.pixelSize: 30
                 color: Colors.text
+            }
+            Button {
+                objectName: "catalogServerButton"
+                flat: true
+                text: qsTr("Server")
+                onClicked: root.serverRequested()
+                ToolTip.visible: hovered
+                ToolTip.text: server.paired ? qsTr("Pre-processing server: %1").arg(server.name)
+                                            : qsTr("Pair a computer of yours that reads books aloud ahead of time")
             }
             Button {
                 objectName: "removeCatalogButton"

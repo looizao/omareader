@@ -12,6 +12,8 @@ FocusScope {
     // Main owns the export dialog, so its progress shows from the library too.
     signal exportRequested()
     signal statsRequested()
+    // Send the book to the pre-processing server, or pair one first.
+    signal serverRequested()
 
     // The view keeps the spoken word in sight until the user scrolls away.
     property bool following: true
@@ -500,6 +502,23 @@ FocusScope {
                     onClicked: root.exportRequested()
                     ToolTip.visible: hovered && enabled
                     ToolTip.text: qsTr("Export as audio (E)")
+                }
+                ToolButton {
+                    id: serverButton
+                    objectName: "serverButton"
+                    readonly property var progress: server.revision >= 0 ? server.progress(reader.path) : ({})
+                    readonly property bool working: progress.state === "working" || progress.state === "sending"
+                    onClicked: root.serverRequested()
+                    ToolTip.visible: hovered && enabled
+                    ToolTip.text: !server.paired ? qsTr("Pre-process books on a server of yours")
+                                  : serverButton.progress.state === "none" ? qsTr("Pre-process this book on %1").arg(server.name)
+                                  : qsTr("On %1: %2. Press to send it again.").arg(server.name).arg(serverButton.progress.text)
+                    ServerIcon {
+                        anchors.centerIn: parent
+                        width: 15
+                        height: 14
+                        color: serverButton.working ? theme.accent : Colors.text
+                    }
                 }
                 ToolButton {
                     objectName: "statsButton"

@@ -32,6 +32,7 @@ HEADERS += \
     src/exporter.h \
     src/filepicker.h \
     src/highlight.h \
+    src/httpserver.h \
     src/kokoro.h \
     src/language.h \
     src/library.h \
@@ -39,10 +40,12 @@ HEADERS += \
     src/ocr.h \
     src/opds.h \
     src/portalfilepicker.h \
+    src/preprocessserver.h \
     src/progresssync.h \
     src/pronunciation.h \
     src/qwen.h \
     src/reader.h \
+    src/remoteserver.h \
     src/rsvp.h \
     src/speech.h \
     src/stats.h \
@@ -68,6 +71,7 @@ SOURCES += \
     src/dictionary.cpp \
     src/exporter.cpp \
     src/highlight.cpp \
+    src/httpserver.cpp \
     src/kokoro.cpp \
     src/language.cpp \
     src/library.cpp \
@@ -75,10 +79,12 @@ SOURCES += \
     src/ocr.cpp \
     src/opds.cpp \
     src/portalfilepicker.cpp \
+    src/preprocessserver.cpp \
     src/progresssync.cpp \
     src/pronunciation.cpp \
     src/qwen.cpp \
     src/reader.cpp \
+    src/remoteserver.cpp \
     src/rsvp.cpp \
     src/speech.cpp \
     src/stats.cpp \

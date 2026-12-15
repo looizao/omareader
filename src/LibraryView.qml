@@ -27,6 +27,8 @@ FocusScope {
     signal addPageRequested(string address)
     signal statsRequested()
     signal catalogsRequested()
+    // Send a book to the pre-processing server, or pair one first.
+    signal serverRequested(string path)
 
     Shortcut {
         sequence: "N"
@@ -47,6 +49,11 @@ FocusScope {
         sequence: "L"
         enabled: root.keysFree
         onActivated: root.catalogsRequested()
+    }
+    Shortcut {
+        sequence: "P"
+        enabled: root.keysFree && grid.count > 0
+        onActivated: root.serverRequested(library.shelf[grid.currentIndex].path)
     }
     // A copied link means its page; any other text is pasted as it is.
     Shortcut {
@@ -480,6 +487,18 @@ FocusScope {
                         elide: Text.ElideRight
                         color: Colors.muted
                         font.pixelSize: 12
+                    }
+                    // How far the pre-processing server got with the book.
+                    Label {
+                        objectName: "cardServerProgress"
+                        readonly property var progress: server.revision >= 0 ? server.progress(card.modelData.path) : ({})
+                        Layout.preferredWidth: 164
+                        visible: progress.state !== undefined && progress.state !== "none"
+                        text: progress.text || ""
+                        textFormat: Text.PlainText
+                        elide: Text.ElideRight
+                        color: progress.state === "done" ? theme.accent : Colors.muted
+                        font.pixelSize: 11
                     }
                     Item { Layout.fillHeight: true }
                 }

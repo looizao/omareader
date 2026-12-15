@@ -80,7 +80,11 @@ release once per push, not once per commit.
   books, never beyond its own site, and its address, which carries a key,
   lives in the keyring (`TokenStore`), never in a file or a log. A book
   from a Kavita catalogue sends its place to Kavita and asks for Kavita's
-  (`ProgressSync`) while it is open, and nothing else. The title
+  (`ProgressSync`) while it is open, and nothing else. A pre-processing
+  server (`RemoteServer`) is reached only once the user pairs it, and then
+  only for the books they send it and its audio for books they open; its
+  token lives in the keyring. `omareader serve` answers only paired
+  computers, and only on private addresses. The title
   agent for pasted text (`TitleAgent`) runs a coding agent that may use the
   network, so it stays off until the user turns it on in the dialog.
 - Never modify the user's books; save app data atomically (`QSaveFile`).

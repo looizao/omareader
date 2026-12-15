@@ -10,8 +10,8 @@ window, C++ and Qt Quick, driven from the keyboard, following your theme and
 language.
 
 Everything runs on your machine. omareader has no accounts and talks to the
-network only when you ask it to (setup, adding a web page, and browsing a
-library you added): books are
+network only when you ask it to (setup, adding a web page, browsing a
+library you added, and a pre-processing server you paired): books are
 parsed locally and the voice is
 [Kokoros](https://github.com/lucasjinreal/Kokoros), a Rust build of Kokoro that
 runs on the CPU. If you have an NVIDIA GPU, you can add
@@ -212,6 +212,44 @@ as KOReader's: an EPUB's inner file (often a chapter) or a PDF's page. Kavita
 knows a book by a sum of its file, which it works out when it scans the
 library; if a book was added before Kavita did this, a forced scan of its
 series in Kavita fixes it.
+
+## A pre-processing server
+
+A computer of yours, such as a desktop or a home server, can read your books
+aloud ahead of time, with both engines, so reading on a laptop starts at
+once and never waits for the voice. It runs the same omareader, without a
+window:
+
+```sh
+omareader setup && omareader setup --engine qwen   # the engines, on the server
+omareader serve --lan --install                    # runs now and at every login
+omareader pair                                     # prints a code, valid 5 minutes
+```
+
+On the laptop, open Libraries (L), then Server, and give the server's
+address and the code. Then press P on a book in the library, or the server
+button in the reader, to send it. The server reads the whole book with
+Kokoro first, being quicker, then with Qwen3-TTS from where you are, each in
+its default voice, or the first that reads the book's language. It works
+through the book even without an NVIDIA GPU, just slowly with Qwen3-TTS
+(about three times the book's length on a CPU), which is why it happens
+ahead of time. Its progress shows on the book's card. The Server dialog
+says which engines it reads with, both until you choose.
+
+The audio of the books you start reading comes back to the laptop as it is
+made, into the same store the app keeps what it heard in, so they play at
+once and offline. It is used whenever the laptop's voice settings for that
+engine are its defaults; with others, the laptop's voice reads as before.
+
+The server listens on its own computer only unless started with `--lan`,
+and then answers only private addresses: your home network and a tailnet
+(Tailscale gives it HTTPS too). Nothing reaches it without pairing: the code
+works once, for five minutes, and a few wrong guesses use it up; the laptop
+keeps the token it gets in the keyring, and the server keeps only a hash of
+it. `omareader pair --list` shows the paired computers and
+`omareader pair --revoke NAME` unpairs one. Books sent to it are kept, as
+sent, in `~/.local/share/omareader/omareader/server` on the server, and are
+checked against their fingerprint on arrival.
 
 ## Reading aloud
 
@@ -515,6 +553,7 @@ it was read on keep theirs.
 | N, Ctrl+V | In the library: add pasted text |
 | U, Ctrl+V with a link | In the library: add a web page |
 | L | In the library: OPDS libraries such as Kavita, and back |
+| P | In the library: pre-process the selected book on your server |
 | B or Backspace | Back to the library |
 | Enter, Delete | In the library: open, remove a book after a confirmation (the file stays; pasted text goes to the trash) |
 | C, right-click a book | In the library: put the selected book in collections |
@@ -572,6 +611,12 @@ omareader skill install                  # agent skill for ~/.claude/skills
   by a hash of what the voice was given. `CachedSynthesizer` wraps the
   voice: kept sentences come from the pack, only as fast as the listener
   needs them, and the rest from the voice, kept as they arrive.
+- `src/preprocessserver.cpp` is `omareader serve`: pairing, an HTTP API
+  (`src/httpserver.cpp`) that keeps to private addresses, and a queue that
+  reads each book with every engine into the same packs, whose new bytes the
+  laptop fetches. `src/remoteserver.cpp` is the laptop's side: it sends
+  books, follows each job by long-polling, and appends what arrives to a
+  copy of the server's pack beside its own.
 - `src/dialogue.cpp` finds where characters speak, from quotation marks and
   dialogue dashes, and cuts sentences where speech starts and stops; the
   synthesizer reads those pieces in two voices of the same engine and joins

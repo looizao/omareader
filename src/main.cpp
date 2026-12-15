@@ -21,6 +21,7 @@
 #include "progresssync.h"
 #include "pronunciation.h"
 #include "reader.h"
+#include "remoteserver.h"
 #include "rsvp.h"
 #include "stats.h"
 #include "theme.h"
@@ -81,6 +82,9 @@ int main(int argc, char *argv[]) {
     QObject::connect(&catalogs, &Catalogs::bookReady, &reader, [&reader](const QString &path) { reader.open(path); });
     ProgressSync progressSync(&catalogs);
     reader.setProgressSync(&progressSync);
+    RemoteServer server(narrator.audioCache());
+    // A book opened is a book started: its audio from the server is kept.
+    QObject::connect(&reader, &Reader::bookChanged, &server, [&] { server.bookOpened(reader.book()); });
     WordLookup lookup;
     Pronunciations pronunciations;
 
@@ -101,6 +105,7 @@ int main(int argc, char *argv[]) {
     engine.rootContext()->setContextProperty("webImport", &webImport);
     engine.rootContext()->setContextProperty("catalogs", &catalogs);
     engine.rootContext()->setContextProperty("progressSync", &progressSync);
+    engine.rootContext()->setContextProperty("server", &server);
     engine.rootContext()->setContextProperty("lookup", &lookup);
     engine.rootContext()->setContextProperty("pronunciations", &pronunciations);
     engine.rootContext()->setContextProperty("stats", &stats);

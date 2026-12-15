@@ -55,9 +55,13 @@ public:
     void remember(const QString &book, const QString &path);
     // Forgets everything kept for the book at this path.
     void forgetPath(const QString &path);
-    // Where a book's pack for a voice is, which a server's copy is put
-    // beside.
+    // Where a book's pack for a voice is, and the copy of a server's pack
+    // kept beside it, which is read the same way but only ever grows by
+    // what the server sends.
     QString packPath(const QString &book, const QString &voice) const;
+    QString serverPackPath(const QString &book, const QString &voice) const;
+    // Reads again what the server's pack holds, after more of it arrived.
+    void reload(const QString &book, const QString &voice);
     QString directory() const { return m_directory; }
 
     // Turns a sentence into a record and back; for tests and the server.
@@ -70,13 +74,20 @@ public:
     static qint64 scan(const QByteArray &data, const std::function<void(const QByteArray &line, qint64 at, qint64 size)> &found);
 
 private:
+    struct Place {
+        int file = 0; // 0 for this computer's pack, 1 for the server's
+        qint64 offset = 0;
+        qint64 size = 0;
+    };
     struct Pack {
         QString path;
-        QHash<QByteArray, std::pair<qint64, qint64>> index; // line -> offset, size
+        QString serverPath;
+        QHash<QByteArray, Place> index;
         bool loaded = false;
     };
     Pack &pack(const QString &book, const QString &voice);
     void load(Pack &pack);
+    static void loadFile(const QString &path, int file, QHash<QByteArray, Place> &index, bool truncate);
 
     QString m_directory;
     QHash<QString, Pack> m_packs;

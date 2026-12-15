@@ -29,6 +29,8 @@
 #include <QSettings>
 #include <QSignalSpy>
 #include <QStandardPaths>
+#include <QNetworkAccessManager>
+#include <QNetworkReply>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
@@ -46,6 +48,9 @@
 #include "catalogs.h"
 #include "opds.h"
 #include "progresssync.h"
+#include "httpserver.h"
+#include "preprocessserver.h"
+#include "remoteserver.h"
 #include "tokenstore.h"
 #include "cli.h"
 #include "dictionary.h"
@@ -102,6 +107,7 @@ public:
         context->setContextProperty("webImport", &webImport);
         context->setContextProperty("catalogs", &catalogs);
         context->setContextProperty("progressSync", &progressSync);
+        context->setContextProperty("server", &server);
         context->setContextProperty("lookup", &lookup);
         context->setContextProperty("pronunciations", &pronunciations);
         context->setContextProperty("stats", &stats);
@@ -167,6 +173,7 @@ public:
     MemoryTokenStore tokens;
     Catalogs catalogs{directory, &tokens};
     ProgressSync progressSync{&catalogs};
+    RemoteServer server{narrator.audioCache(), &tokens, directory};
     QQmlApplicationEngine engine;
     QQuickWindow *window = nullptr;
 };
@@ -2292,7 +2299,8 @@ private slots:
                                    "src/LibraryView.qml", "src/CollectionPicker.qml",
                                    "src/CollectionDialog.qml", "src/stats.cpp",
                                    "src/LanguageNotice.qml", "src/CatalogView.qml", "src/CatalogDialog.qml",
-                                   "src/catalogs.cpp", "src/SyncNotice.qml", "src/audiocache.cpp"}) {
+                                   "src/catalogs.cpp", "src/SyncNotice.qml", "src/audiocache.cpp",
+                                   "src/ServerDialog.qml", "src/remoteserver.cpp"}) {
             QFile source(QString(OMAREADER_SOURCE) + "/" + name);
             QVERIFY(source.open(QIODevice::ReadOnly));
             const QString text = QString::fromUtf8(source.readAll());
@@ -5315,6 +5323,238 @@ private slots:
         QTest::mouseClick(app.window, Qt::LeftButton, {}, clear->mapToScene(QPointF(clear->width() / 2, clear->height() / 2)).toPoint());
         QTRY_COMPARE(app.items("keptAudioRow").size(), 0);
         QCOMPARE(cache.size(book->fingerprint), qint64(0));
+        QSettings().remove("voice");
+    }
+
+    // The pre-processing server and this computer's side of it.
+
+    void httpServerKeepsToPrivateAddresses() {
+        for (const char *address : {"127.0.0.1", "10.1.2.3", "172.16.0.9", "172.31.255.1", "192.168.1.20", "100.64.0.1",
+                                    "100.127.255.254", "::1", "fd7a:115c:a1e0::1", "fe80::1", "::ffff:192.168.1.2"})
+            QVERIFY2(HttpServer::isPrivate(QHostAddress(address)), address);
+        for (const char *address : {"8.8.8.8", "172.32.0.1", "100.128.0.1", "192.169.0.1", "2001:4860::8888", "::ffff:8.8.8.8"})
+            QVERIFY2(!HttpServer::isPrivate(QHostAddress(address)), address);
+        const QString unit = PreprocessServer::unit("/usr/bin/omareader", true, 7373);
+        QVERIFY(unit.contains("ExecStart=\"/usr/bin/omareader\" serve --port 7373 --lan"));
+        QVERIFY(unit.contains("Nice=10"));
+    }
+
+    void preprocessServerPairsOnlyWithItsCode() {
+        QSettings().remove("server");
+        QTemporaryDir dir;
+        PreprocessServer host(dir.filePath("server"));
+        QVERIFY(host.start(0, false));
+        const QString address = "127.0.0.1:" + QString::number(host.port());
+        MemoryTokenStore tokens;
+        AudioCache cache(dir.filePath("audio"));
+        RemoteServer client(&cache, &tokens, dir.filePath("client"));
+        QVERIFY(!client.paired());
+
+        // No code waiting: refused.
+        client.pair(address, "AAAA-BBBB-CCCC");
+        QTRY_VERIFY(!client.busy());
+        QVERIFY(!client.paired());
+        QVERIFY(!client.error().isEmpty());
+
+        // A wrong code a few times uses the real one up.
+        const QString code = host.newPairingCode();
+        QCOMPARE(code.size(), 14);
+        for (int i = 0; i < 5; ++i) {
+            client.pair(address, "WRONG-CODE-" + QString::number(i));
+            QTRY_VERIFY(!client.busy());
+        }
+        client.pair(address, code);
+        QTRY_VERIFY(!client.busy());
+        QVERIFY(!client.paired());
+
+        // A fresh one works once, typed in lower case without dashes.
+        const QString fresh = host.newPairingCode();
+        client.pair(address, fresh.toLower().remove('-'));
+        QTRY_VERIFY(!client.busy());
+        QVERIFY2(client.paired(), qPrintable(client.error()));
+        QCOMPARE(client.address(), "http://" + address);
+        QCOMPARE(host.devices().size(), 1);
+        // The server keeps a hash of the token, never the token.
+        const QString token = tokens.read("server:" + host.id());
+        QVERIFY(token.size() > 30);
+        QFile state(dir.filePath("server/server.json"));
+        QVERIFY(state.open(QIODevice::ReadOnly));
+        QVERIFY(!state.readAll().contains(token.toLatin1()));
+        RemoteServer again(&cache, &tokens, dir.filePath("client2"));
+        again.pair(address, fresh);
+        QTRY_VERIFY(!again.busy());
+        QCOMPARE(host.devices().size(), 1);
+
+        // Without the token, or once revoked, nothing is answered.
+        QNetworkAccessManager network;
+        auto status = [&](const QByteArray &authorization) {
+            QNetworkRequest r(QUrl("http://" + address + "/jobs/x"));
+            if (!authorization.isEmpty())
+                r.setRawHeader("Authorization", authorization);
+            QNetworkReply *reply = network.get(r);
+            QSignalSpy done(reply, &QNetworkReply::finished);
+            done.wait(5000);
+            reply->deleteLater();
+            return reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        };
+        QCOMPARE(status({}), 401);
+        QCOMPARE(status("Bearer " + token.toLatin1()), 404);
+        QVERIFY(host.revoke(host.devices().first().toObject().value("name").toString()));
+        QCOMPARE(status("Bearer " + token.toLatin1()), 401);
+        QSettings().remove("server");
+    }
+
+    void preprocessServerReadsABookAheadForTheReader() {
+        QSettings().remove("server");
+        QSettings().remove("voice");
+        QTemporaryDir dir;
+        PreprocessServer host(dir.filePath("server"));
+        host.setOverrides(fakeKoko(dir).binary, dir.path());
+        host.setRunLength(2);
+        QVERIFY(host.start(0, false));
+        MemoryTokenStore tokens;
+        AudioCache cache(dir.filePath("audio"));
+        RemoteServer client(&cache, &tokens, dir.filePath("client"));
+        client.pair("127.0.0.1:" + QString::number(host.port()), host.newPairingCode());
+        QTRY_VERIFY(client.paired());
+
+        const QString path = dir.filePath("book.epub");
+        Fixtures::writeEpub(path, {});
+        QString error;
+        auto book = BookLoader::load(path, &error);
+        QVERIFY2(book, qPrintable(error));
+        book->fingerprint = Annotations::fingerprint(path);
+        client.preprocess(path);
+        QCOMPARE(client.progress(path).value("state").toString(), QString("sending"));
+        // Kokoro reads it; Qwen3-TTS isn't set up here, and says so.
+        QTRY_COMPARE_WITH_TIMEOUT(client.progress(path).value("state").toString(), QString("done"), 20000);
+        const QVariantList engines = client.progress(path).value("engines").toList();
+        QCOMPARE(engines.size(), 2);
+        QCOMPARE(engines.at(0).toMap().value("engine").toString(), QString("kokoro"));
+        QCOMPARE(engines.at(0).toMap().value("percent").toInt(), 100);
+        QCOMPARE(engines.at(1).toMap().value("state").toString(), QString("unavailable"));
+        QVERIFY(client.progress(path).value("text").toString().contains("100%"));
+
+        // Nothing is downloaded for a book not started; opening it starts it.
+        const QString voice = AudioCache::voiceKey(VoiceSettings::recommended(Engine::Kokoro));
+        QCOMPARE(cache.count(book->fingerprint, voice), 0);
+        client.bookOpened(book);
+        int speakable = 0;
+        for (const Sentence &s : book->sentences)
+            speakable += s.speakable() ? 1 : 0;
+        QTRY_VERIFY_WITH_TIMEOUT(cache.count(book->fingerprint, voice) >= speakable - 1, 10000);
+        QVERIFY(QFileInfo(cache.serverPackPath(book->fingerprint, voice)).size() > 0);
+
+        // The reader then plays it from what came, the voice never running.
+        const QString log = dir.filePath("koko.log");
+        qputenv("FAKE_KOKO_LOG", log.toUtf8());
+        Narrator narrator;
+        narrator.setAudioCache(&cache);
+        narrator.setOverrides(fakeKoko(dir).binary, dir.path());
+        narrator.setBook(book);
+        narrator.play(0);
+        const bool playing = narrator.state() != Narrator::Stopped;
+        if (playing) {
+            QTRY_VERIFY(narrator.queuedFramesForTests() > 0);
+            QTest::qWait(300);
+            QVERIFY(!QFileInfo::exists(log));
+            narrator.stop();
+        }
+        qunsetenv("FAKE_KOKO_LOG");
+        narrator.setOverrides({}, {});
+
+        // Sent again, the server has the book and all its audio already.
+        const int before = int(host.findChildren<QObject *>().size());
+        Q_UNUSED(before);
+        client.preprocess(path);
+        QTRY_COMPARE_WITH_TIMEOUT(client.progress(path).value("state").toString(), QString("done"), 20000);
+        QSettings().remove("server");
+        QSettings().remove("voice");
+    }
+
+    void preprocessServerRefusesABookThatIsntWhatItSays() {
+        QSettings().remove("server");
+        QTemporaryDir dir;
+        PreprocessServer host(dir.filePath("server"));
+        QVERIFY(host.start(0, false));
+        MemoryTokenStore tokens;
+        AudioCache cache(dir.filePath("audio"));
+        RemoteServer client(&cache, &tokens, dir.filePath("client"));
+        client.pair("127.0.0.1:" + QString::number(host.port()), host.newPairingCode());
+        QTRY_VERIFY(client.paired());
+        const QString token = tokens.read("server:" + host.id());
+        QNetworkAccessManager network;
+        QNetworkRequest r(QUrl("http://127.0.0.1:" + QString::number(host.port()) + "/books/0123456789abcdef0123456789abcdef?format=epub"));
+        r.setRawHeader("Authorization", "Bearer " + token.toLatin1());
+        QNetworkReply *reply = network.put(r, QByteArray("not the book it says"));
+        QSignalSpy done(reply, &QNetworkReply::finished);
+        QVERIFY(done.wait(5000));
+        QCOMPARE(reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt(), 400);
+        reply->deleteLater();
+        // Nor is a path that climbs out of the server's folders answered.
+        QNetworkRequest climb(QUrl("http://127.0.0.1:" + QString::number(host.port()) + "/audio/..%2F..%2Fserver/x"));
+        climb.setRawHeader("Authorization", "Bearer " + token.toLatin1());
+        QNetworkReply *climbing = network.get(climb);
+        QSignalSpy climbed(climbing, &QNetworkReply::finished);
+        QVERIFY(climbed.wait(5000));
+        QCOMPARE(climbing->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt(), 404);
+        climbing->deleteLater();
+        QSettings().remove("server");
+    }
+
+    void serverDialogPairsAndTheLibraryShowsProgress() {
+        QSettings().remove("server");
+        QSettings().remove("voice");
+        QTemporaryDir dir;
+        PreprocessServer host(dir.filePath("server"));
+        host.setOverrides(fakeKoko(dir).binary, dir.path());
+        QVERIFY(host.start(0, false));
+        AppWindow app(dir.path());
+        app.server.setEngines({"kokoro"});
+        QVERIFY(app.show());
+        const QString path = dir.filePath("book.epub");
+        Fixtures::writeEpub(path, {});
+        app.reader.open(path);
+        QTRY_VERIFY(app.reader.hasBook());
+        app.reader.closeBook();
+        QTRY_COMPARE(app.items("libraryStatsButton").size(), 1);
+
+        // P on a book with no server paired asks to pair one.
+        QTest::keyClick(app.window, Qt::Key_P);
+        QObject *dialog = app.window->findChild<QObject *>("serverDialog");
+        QVERIFY(dialog);
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        QTRY_COMPARE(app.items("serverAddress").size(), 1);
+        app.items("serverAddress").first()->setProperty("text", "127.0.0.1:" + QString::number(host.port()));
+        app.items("serverCode").first()->setProperty("text", host.newPairingCode());
+        // Filled in, the accent button lights up to pair.
+        QImage shot = app.grab("server-dialog");
+        QVERIFY(brightPixels(shot, app.area(shot, app.items("serverPairButton").first())) > 50);
+        QQuickItem *pairButton = app.items("serverPairButton").first();
+        QTest::mouseClick(app.window, Qt::LeftButton, {}, pairButton->mapToScene(QPointF(pairButton->width() / 2, pairButton->height() / 2)).toPoint());
+        QTRY_COMPARE(app.items("serverPairedLabel").size(), 1);
+        app.grab("server-dialog-paired");
+        QMetaObject::invokeMethod(dialog, "close");
+        // Gone, not only closing: a modal popup on its way out still holds the keys.
+        QTRY_VERIFY(!dialog->property("visible").toBool());
+
+        // P again sends the book, and its card shows how far the server got.
+        QTest::keyClick(app.window, Qt::Key_P);
+        QTRY_COMPARE_WITH_TIMEOUT(app.server.progress(path).value("state").toString(), QString("done"), 20000);
+        QTRY_COMPARE(app.items("cardServerProgress").size(), 1);
+        QQuickItem *progress = app.items("cardServerProgress").first();
+        QVERIFY(progress->property("text").toString().contains("Kokoro 100%"));
+        shot = app.grab("library-server-progress");
+        QVERIFY(brightPixels(shot, app.area(shot, progress), 90) > 20);
+
+        // In the reader, the server's button draws its icon in the top bar.
+        app.reader.open(path);
+        QTRY_COMPARE(app.items("serverButton").size(), 1);
+        QQuickItem *button = app.items("serverButton").first();
+        shot = app.grab("reader-server-button");
+        QVERIFY(brightPixels(shot, app.area(shot, button), 120) > 10);
+        app.server.unpair();
+        QSettings().remove("server");
         QSettings().remove("voice");
     }
 

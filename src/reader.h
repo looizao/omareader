@@ -42,6 +42,8 @@ class Reader : public QObject {
     Q_PROPERTY(QVariantList paragraphs READ paragraphs NOTIFY chapterChanged)
     Q_PROPERTY(int anchorParagraph READ anchorParagraph NOTIFY chapterChanged)
     Q_PROPERTY(double progress READ progress NOTIFY progressChanged)
+    // The sentence the reading is at, as the voice and the server count them.
+    Q_PROPERTY(int sentence READ sentence NOTIFY progressChanged)
     Q_PROPERTY(int minutesLeftInChapter READ minutesLeftInChapter NOTIFY progressChanged)
     // How long the rest of the book takes to hear at the voice's speed.
     Q_PROPERTY(int minutesLeft READ minutesLeft NOTIFY progressChanged)
