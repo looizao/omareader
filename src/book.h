@@ -28,6 +28,10 @@ struct Paragraph {
     QList<TextStyle> styles;
     // A footnote found at the foot of a PDF's page: shown, but not read aloud.
     bool note = false;
+    // Where in the file the paragraph came from, 0-based: an EPUB's spine
+    // file or a PDF's page; -1 for other formats. Reading progress sent to
+    // a sync server (Kavita's KOReader sync) is told in these.
+    int part = -1;
 };
 
 struct Chapter {

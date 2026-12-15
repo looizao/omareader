@@ -536,5 +536,8 @@
   "The library tried to send the request somewhere else.": "A biblioteca tentou mandar o pedido para outro lugar.",
   "The library couldn't be reached.": "Não foi possível alcançar a biblioteca.",
   "Read from an OPDS library such as Kavita (L)": "Ler de uma biblioteca OPDS como o Kavita (L)",
-  "Read from an OPDS library such as Kavita": "Ler de uma biblioteca OPDS como o Kavita"
+  "Read from an OPDS library such as Kavita": "Ler de uma biblioteca OPDS como o Kavita",
+  "Kavita has you further on, at %1% (%2).": "O Kavita tem você mais adiante, em %1% (%2).",
+  "Go there": "Ir para lá",
+  "Stay here": "Ficar aqui"
 }

@@ -18,6 +18,7 @@ class FilePicker;
 class Library;
 class Narrator;
 class ReadingStats;
+class ProgressSync;
 
 // The open book and what the window shows of it: the current chapter's
 // paragraphs, the reading position, and the reading appearance. Exposed to
@@ -180,6 +181,8 @@ public:
     void setAnnotations(Annotations *annotations);
     // Where the time spent with each book is counted.
     void setStats(ReadingStats *stats);
+    // Keeps the place of a book from a Kavita library in step with Kavita.
+    void setProgressSync(ProgressSync *sync);
     // Bookmarks the sentence being read, or the one at the top of the view,
     // or removes the bookmark already in its paragraph.
     Q_INVOKABLE void toggleBookmark();
@@ -241,6 +244,7 @@ private:
     Exporter *m_exporter = nullptr;
     Annotations *m_annotations = nullptr;
     ReadingStats *m_stats = nullptr;
+    ProgressSync *m_sync = nullptr;
     BookPtr m_book;
     // How many words the book has before each sentence, and in all at the
     // end, so the time left is a subtraction.

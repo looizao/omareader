@@ -1,5 +1,7 @@
 #include "reader.h"
 
+#include "progresssync.h"
+
 #include "annotations.h"
 #include "bookloader.h"
 #include "exporter.h"
@@ -142,6 +144,26 @@ int Reader::minutesLeft() const {
     // Both voices speak about 160 words a minute at normal speed.
     const double speed = m_narrator ? m_narrator->speed() : 1.0;
     return int(std::ceil(words / (160.0 * speed)));
+}
+
+void Reader::setProgressSync(ProgressSync *sync) {
+    m_sync = sync;
+    if (!m_sync)
+        return;
+    // A pause or a stop is a good moment to tell Kavita where the reading is.
+    if (m_narrator)
+        connect(m_narrator, &Narrator::stateChanged, m_sync, [this] {
+            if (m_narrator->state() == Narrator::Paused || m_narrator->state() == Narrator::Stopped) {
+                saveNow();
+                m_sync->flush();
+            }
+        });
+    connect(m_sync, &ProgressSync::jumpRequested, this, [this](int sentence) {
+        if (!m_book || sentence < 0 || sentence >= m_book->sentenceCount())
+            return;
+        const Sentence &s = m_book->sentences.at(sentence);
+        goTo(s.chapter, s.paragraph, s.start);
+    });
 }
 
 void Reader::setStats(ReadingStats *stats) {
@@ -306,6 +328,8 @@ void Reader::openBook(BookPtr book) {
     }
     if (m_annotations)
         m_annotations->setBook(m_book);
+    if (m_sync)
+        m_sync->bookOpened(m_book, m_sentence);
     clearSearch();
     emit bookChanged();
     setChapter(chapter, paragraph);
@@ -314,6 +338,8 @@ void Reader::openBook(BookPtr book) {
 
 void Reader::closeBook() {
     saveNow();
+    if (m_sync)
+        m_sync->bookOpened(nullptr, -1);
     if (m_narrator) {
         m_narrator->stop();
         m_narrator->setBook(nullptr);
@@ -656,6 +682,8 @@ void Reader::saveNow() {
     // The text there, enough of it to find the place again on its own.
     const QString anchor = m_book->chapters.at(s.chapter).paragraphs.at(s.paragraph).text.mid(offset, 60);
     m_library->savePosition(m_book->path, s.chapter, s.paragraph, m_sentence, m_book->sentenceCount(), offset, anchor);
+    if (m_sync)
+        m_sync->reading(m_sentence);
 }
 
 void Reader::setError(const QString &error) {

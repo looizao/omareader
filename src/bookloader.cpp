@@ -947,7 +947,7 @@ QList<Chapter> BookLoader::pdfChapters(const QString &output, const QList<PdfOut
             const bool firstOnPage = first;
             first = false;
             if (p.startsWith(QChar(0x1))) {
-                target.append({p.mid(1), 2});
+                target.append({p.mid(1), 2, {}, false, pageIndex});
                 continue;
             }
             if (!hasReadableText(p))
@@ -967,10 +967,10 @@ QList<Chapter> BookLoader::pdfChapters(const QString &output, const QList<PdfOut
                     continue;
                 }
             }
-            target.append({p, 0});
+            target.append({p, 0, {}, false, pageIndex});
         }
         for (const QString &note : std::as_const(notes))
-            target.append({note, 0, {}, true});
+            target.append({note, 0, {}, true, pageIndex});
     }
     dropEmptyChapters(chapters);
     return chapters;
@@ -1001,6 +1001,8 @@ bool BookLoader::loadEpub(Book &book, QString *error) {
     };
     QHash<QString, Item> manifest;
     QStringList spine;
+    QList<int> spineIndex;
+    int spineCount = 0;
     QString tocId, coverId;
     {
         QXmlStreamReader xml(zip.fileData(opfPath));
@@ -1026,8 +1028,14 @@ bool BookLoader::loadEpub(Book &book, QString *error) {
                                  a.value("properties").toString()});
             } else if (name == u"spine") {
                 tocId = a.value("toc").toString();
-            } else if (name == u"itemref" && a.value("linear") != u"no") {
-                spine.append(a.value("idref").toString());
+            } else if (name == u"itemref") {
+                // Every spine file counts towards where a paragraph came
+                // from, as sync servers count them, read or not.
+                if (a.value("linear") != u"no") {
+                    spine.append(a.value("idref").toString());
+                    spineIndex.append(spineCount);
+                }
+                ++spineCount;
             }
         }
     }
@@ -1075,12 +1083,14 @@ bool BookLoader::loadEpub(Book &book, QString *error) {
         }
     }
 
-    for (const QString &id : spine) {
-        const Item item = manifest.value(id);
+    for (int s = 0; s < spine.size(); ++s) {
+        const Item item = manifest.value(spine.at(s));
         if (item.href.isEmpty() || !(item.type.contains("html") || item.type.contains("xml")))
             continue;
         QString documentTitle;
-        const QList<Paragraph> paragraphs = htmlParagraphs(zip.fileData(item.href), &documentTitle);
+        QList<Paragraph> paragraphs = htmlParagraphs(zip.fileData(item.href), &documentTitle);
+        for (Paragraph &p : paragraphs)
+            p.part = spineIndex.at(s);
         if (paragraphs.isEmpty())
             continue;
         const QString tocTitle = tocTitles.value(item.href);

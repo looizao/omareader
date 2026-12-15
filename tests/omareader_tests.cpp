@@ -44,6 +44,7 @@
 #include "bookloader.h"
 #include "catalogs.h"
 #include "opds.h"
+#include "progresssync.h"
 #include "tokenstore.h"
 #include "cli.h"
 #include "dictionary.h"
@@ -83,6 +84,7 @@ public:
         reader.setAnnotations(&annotations);
         reader.setStats(&stats);
         QObject::connect(&catalogs, &Catalogs::bookReady, &reader, [this](const QString &path) { reader.open(path); });
+        reader.setProgressSync(&progressSync);
         qmlRegisterType<ReadingHighlight>("Omareader", 1, 0, "ReadingHighlight");
         qmlRegisterUncreatableType<Narrator>("Omareader", 1, 0, "Narrator", "Use the narrator context property.");
         qmlRegisterUncreatableType<Exporter>("Omareader", 1, 0, "Exporter", "Use the exporter context property.");
@@ -98,6 +100,7 @@ public:
         context->setContextProperty("titleAgent", &titleAgent);
         context->setContextProperty("webImport", &webImport);
         context->setContextProperty("catalogs", &catalogs);
+        context->setContextProperty("progressSync", &progressSync);
         context->setContextProperty("lookup", &lookup);
         context->setContextProperty("pronunciations", &pronunciations);
         context->setContextProperty("stats", &stats);
@@ -162,6 +165,7 @@ public:
     Rsvp rsvp{&reader, &narrator, &stats};
     MemoryTokenStore tokens;
     Catalogs catalogs{directory, &tokens};
+    ProgressSync progressSync{&catalogs};
     QQmlApplicationEngine engine;
     QQuickWindow *window = nullptr;
 };
@@ -2249,7 +2253,7 @@ private slots:
                                    "src/LibraryView.qml", "src/CollectionPicker.qml",
                                    "src/CollectionDialog.qml", "src/stats.cpp",
                                    "src/LanguageNotice.qml", "src/CatalogView.qml", "src/CatalogDialog.qml",
-                                   "src/catalogs.cpp"}) {
+                                   "src/catalogs.cpp", "src/SyncNotice.qml"}) {
             QFile source(QString(OMAREADER_SOURCE) + "/" + name);
             QVERIFY(source.open(QIODevice::ReadOnly));
             const QString text = QString::fromUtf8(source.readAll());
@@ -4915,6 +4919,146 @@ private slots:
         QTRY_COMPARE(app.items("catalogGrid").size(), 0);
         QVERIFY(!app.catalogs.browsing());
         QCOMPARE(app.items("catalogsButton").size(), 1);
+    }
+
+    // Reading progress kept in step with Kavita (KOReader's sync protocol).
+
+    void progressSyncKnowsBooksAsKOReaderDoes() {
+        QTemporaryDir dir;
+        QByteArray data(300000, '\0');
+        for (int i = 0; i < data.size(); ++i)
+            data[i] = char(i % 251);
+        write(dir.filePath("book.bin"), data);
+        // The same sum KOReader and Kavita work out for this file.
+        QCOMPARE(ProgressSync::partialMd5(dir.filePath("book.bin")), QString("c43e7af7c64be64ff8765e78ee771294"));
+        QCOMPARE(ProgressSync::endpoint("https://k.example/api/opds/abc123"), QUrl("https://k.example/api/koreader/abc123"));
+        QCOMPARE(ProgressSync::endpoint("http://h:5000/kavita/api/opds/KEY/"), QUrl("http://h:5000/kavita/api/koreader/KEY"));
+        QVERIFY(ProgressSync::endpoint("https://calibre.example/opds").isEmpty());
+
+        // Places are told by the EPUB's spine file, which every paragraph
+        // remembers, a spine file merged into the chapter before included.
+        Fixtures::writeEpub(dir.filePath("book.epub"), {});
+        QString error;
+        const auto book = BookLoader::load(dir.filePath("book.epub"), &error);
+        QVERIFY2(book, qPrintable(error));
+        QCOMPARE(book->chapters.first().paragraphs.first().part, 0);
+        QCOMPARE(book->chapters.last().paragraphs.last().part, 2);
+        QCOMPARE(ProgressSync::position(*book, 0), QString("/body/DocFragment[1].0"));
+        const int last = book->sentenceCount() - 1;
+        QCOMPARE(ProgressSync::position(*book, last), QString("/body/DocFragment[3].0"));
+        const int third = ProgressSync::sentenceAt(*book, "/body/DocFragment[3]/body/p[2].0", 0);
+        QCOMPARE(book->sentences.at(third).chapter, int(book->chapters.size()) - 1);
+        QCOMPARE(ProgressSync::position(*book, third), QString("/body/DocFragment[3].0"));
+        // Without a place it knows, the fraction of the book does.
+        QCOMPARE(ProgressSync::sentenceAt(*book, "", 0.999), last);
+
+        Book pdf;
+        pdf.format = "pdf";
+        pdf.chapters = {{"Pages 1-2", {{"First page.", 0, {}, false, 0}, {"Second page.", 0, {}, false, 1}}}};
+        pdf.segment();
+        QCOMPARE(ProgressSync::position(pdf, 1), QString("2"));
+        QCOMPARE(ProgressSync::sentenceAt(pdf, "2", 0), 1);
+    }
+
+    void progressSyncSendsThePlaceAndOffersKavitas() {
+        QTemporaryDir dir;
+        QString hash;
+        QString kavitaDevice = "kavita-install";
+        QList<QJsonObject> sent;
+        FakeHttpServer server([&](const FakeHttpServer::Request &r) -> FakeHttpServer::Response {
+            if (r.method == "GET" && r.target == "/api/koreader/KEY/syncs/progress/" + hash.toUtf8())
+                return {200,
+                        QJsonDocument(QJsonObject{{"document", hash}, {"progress", "/body/DocFragment[3].0"},
+                                                  {"percentage", 0.8}, {"device", "Kavita"}, {"device_id", kavitaDevice}})
+                            .toJson(),
+                        {{"Content-Type", "application/json"}}};
+            if (r.method == "PUT" && r.target == "/api/koreader/KEY/syncs/progress") {
+                sent.append(QJsonDocument::fromJson(r.body).object());
+                return {200, "{}", {{"Content-Type", "application/json"}}};
+            }
+            return {400, "file-missing", {}};
+        });
+        MemoryTokenStore tokens;
+        Catalogs catalogs(dir.path(), &tokens);
+        const QString id = catalogs.add("Kavita", server.url() + "/api/opds/KEY");
+        const QString path = catalogs.bookDirectory(id) + "/alice.epub";
+        QDir().mkpath(catalogs.bookDirectory(id));
+        Fixtures::writeEpub(path, {});
+        hash = ProgressSync::partialMd5(path);
+
+        Library library(dir.filePath("library.json"), dir.filePath("covers"));
+        Narrator narrator;
+        Reader reader(&library, &narrator, nullptr);
+        ProgressSync sync(&catalogs);
+        sync.setInterval(50);
+        reader.setProgressSync(&sync);
+        reader.open(path);
+        QTRY_VERIFY(reader.hasBook());
+        // Kavita has the reading in the third spine file: offered, not taken.
+        QTRY_VERIFY(!sync.offer().isEmpty());
+        QCOMPARE(reader.chapter(), 0);
+        QVERIFY(sync.offer().value("percent").toInt() > 0);
+        sync.acceptOffer();
+        QTRY_COMPARE(reader.chapter(), reader.chapterCount() - 1);
+        QVERIFY(sync.offer().isEmpty());
+
+        // The new place goes back to Kavita, told as KOReader tells it.
+        QTRY_VERIFY(!sent.isEmpty());
+        QCOMPARE(sent.last().value("document").toString(), hash);
+        QCOMPARE(sent.last().value("progress").toString(), QString("/body/DocFragment[3].0"));
+        QCOMPARE(sent.last().value("device_id").toString(), sync.deviceId());
+        QVERIFY(sent.last().value("percentage").toDouble() > 0.5);
+        // The key travels only in the address, on the catalogue's site.
+        for (const auto &request : std::as_const(server.requests))
+            QVERIFY(!request.headers.contains("cookie"));
+
+        // A place this computer sent itself is never offered back.
+        reader.closeBook();
+        kavitaDevice = sync.deviceId();
+        reader.open(path);
+        QTRY_VERIFY(reader.hasBook());
+        QTest::qWait(300);
+        QVERIFY(sync.offer().isEmpty());
+        reader.closeBook();
+
+        // A book from anywhere else is never sent.
+        const int before = int(server.requests.size());
+        Fixtures::writeEpub(dir.filePath("local.epub"), {});
+        reader.open(dir.filePath("local.epub"));
+        QTRY_VERIFY(reader.hasBook());
+        reader.goTo(reader.chapterCount() - 1, 0, 0);
+        reader.saveNow();
+        sync.flush();
+        QTest::qWait(300);
+        QCOMPARE(int(server.requests.size()), before);
+    }
+
+    void syncNoticeOffersKavitasPlaceInTheWindow() {
+        QTemporaryDir dir;
+        QString hash;
+        FakeHttpServer server([&](const FakeHttpServer::Request &r) -> FakeHttpServer::Response {
+            if (r.method == "GET" && r.target.endsWith(hash.toUtf8()))
+                return {200, R"({"progress":"/body/DocFragment[3].0","percentage":0.8,"device_id":"kavita"})", {}};
+            return {200, "{}", {}};
+        });
+        AppWindow app(dir.path());
+        const QString id = app.catalogs.add("Kavita", server.url() + "/api/opds/KEY");
+        const QString path = app.catalogs.bookDirectory(id) + "/alice.epub";
+        QDir().mkpath(app.catalogs.bookDirectory(id));
+        Fixtures::writeEpub(path, {});
+        hash = ProgressSync::partialMd5(path);
+        QVERIFY(app.show());
+        app.reader.open(path);
+        QTRY_COMPARE(app.items("syncNotice").size(), 1);
+        QQuickItem *notice = app.items("syncNotice").first();
+        const QImage shot = app.grab("sync-notice");
+        // The notice is drawn above the narration bar, its text and button lit.
+        QVERIFY(notice->mapToScene({0, notice->height()}).y() <= app.window->height() - 100);
+        QVERIFY(brightPixels(shot, app.area(shot, notice)) > 300);
+        QQuickItem *accept = app.items("syncNoticeAccept").first();
+        QTest::mouseClick(app.window, Qt::LeftButton, {}, accept->mapToScene(QPointF(accept->width() / 2, accept->height() / 2)).toPoint());
+        QTRY_COMPARE(app.items("syncNotice").size(), 0);
+        QCOMPARE(app.reader.chapter(), app.reader.chapterCount() - 1);
     }
 
     void webImportFetchesOnlyThePage() {

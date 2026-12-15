@@ -293,6 +293,16 @@ ApplicationWindow {
             width: Math.min(parent.width - 48, 680)
         }
 
+        SyncNotice {
+            id: syncNotice
+            anchors.horizontalCenter: parent.horizontalCenter
+            anchors.bottom: parent.bottom
+            anchors.bottomMargin: 104 + (banner.visible ? banner.height + 8 : 0)
+                                  + (exportNotice.visible ? exportNotice.height + 8 : 0)
+                                  + (languageNotice.visible ? languageNotice.height + 8 : 0)
+            width: Math.min(parent.width - 48, 680)
+        }
+
         ExportDialog {
             id: exportDialog
             objectName: "exportDialog"

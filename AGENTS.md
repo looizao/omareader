@@ -78,7 +78,9 @@ release once per push, not once per commit.
   its text is then kept and never fetched again. An OPDS catalogue
   (`Catalogs`) is fetched only while the user browses it or opens one of its
   books, never beyond its own site, and its address, which carries a key,
-  lives in the keyring (`TokenStore`), never in a file or a log. The title
+  lives in the keyring (`TokenStore`), never in a file or a log. A book
+  from a Kavita catalogue sends its place to Kavita and asks for Kavita's
+  (`ProgressSync`) while it is open, and nothing else. The title
   agent for pasted text (`TitleAgent`) runs a coding agent that may use the
   network, so it stays off until the user turns it on in the dialog.
 - Never modify the user's books; save app data atomically (`QSaveFile`).

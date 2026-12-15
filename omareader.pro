@@ -38,6 +38,7 @@ HEADERS += \
     src/ocr.h \
     src/opds.h \
     src/portalfilepicker.h \
+    src/progresssync.h \
     src/pronunciation.h \
     src/qwen.h \
     src/reader.h \
@@ -72,6 +73,7 @@ SOURCES += \
     src/ocr.cpp \
     src/opds.cpp \
     src/portalfilepicker.cpp \
+    src/progresssync.cpp \
     src/pronunciation.cpp \
     src/qwen.cpp \
     src/reader.cpp \

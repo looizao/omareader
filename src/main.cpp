@@ -18,6 +18,7 @@
 #include "library.h"
 #include "narrator.h"
 #include "portalfilepicker.h"
+#include "progresssync.h"
 #include "pronunciation.h"
 #include "reader.h"
 #include "rsvp.h"
@@ -74,6 +75,8 @@ int main(int argc, char *argv[]) {
     WebImport webImport;
     Catalogs catalogs;
     QObject::connect(&catalogs, &Catalogs::bookReady, &reader, [&reader](const QString &path) { reader.open(path); });
+    ProgressSync progressSync(&catalogs);
+    reader.setProgressSync(&progressSync);
     WordLookup lookup;
     Pronunciations pronunciations;
 
@@ -93,6 +96,7 @@ int main(int argc, char *argv[]) {
     engine.rootContext()->setContextProperty("titleAgent", &titleAgent);
     engine.rootContext()->setContextProperty("webImport", &webImport);
     engine.rootContext()->setContextProperty("catalogs", &catalogs);
+    engine.rootContext()->setContextProperty("progressSync", &progressSync);
     engine.rootContext()->setContextProperty("lookup", &lookup);
     engine.rootContext()->setContextProperty("pronunciations", &pronunciations);
     engine.rootContext()->setContextProperty("stats", &stats);
@@ -110,6 +114,9 @@ int main(int argc, char *argv[]) {
     narrator.stop();
     exporter.cancel();
     reader.saveNow();
+    // Kavita hears where the reading stopped before the window goes.
+    progressSync.flush();
+    progressSync.waitForSent(3000);
     stats.checkpoint();
     stats.save();
     return status;

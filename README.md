@@ -200,6 +200,19 @@ omareader talks to a catalogue only while you browse it or open one of its
 books, only on the catalogue's own site (it never follows a link, a redirect
 or a cover to another site), and keeps no cookies.
 
+### Where you got to, in step with Kavita
+
+A book from a Kavita library keeps its place in step with Kavita, through
+the KOReader sync that Kavita serves with the same key. omareader tells
+Kavita where you are at most once a minute while you read, and at once when
+the voice pauses or the book closes. When you open the book and Kavita has
+you further on, say from reading on another device, a note offers to go
+there; omareader never moves your place on its own. Places are only as fine
+as KOReader's: an EPUB's inner file (often a chapter) or a PDF's page. Kavita
+knows a book by a sum of its file, which it works out when it scans the
+library; if a book was added before Kavita did this, a forced scan of its
+series in Kavita fixes it.
+
 ## Reading aloud
 
 Press Space. Kokoros synthesises ahead of you in batches of sentences, and as
@@ -566,7 +579,9 @@ omareader skill install                  # agent skill for ~/.claude/skills
 - `src/opds.cpp` reads OPDS catalogues (Atom feeds and OpenSearch
   descriptions), dropping any link to another site; `src/catalogs.cpp`
   browses them and downloads books, with each catalogue's address kept in
-  the keyring through `src/tokenstore.cpp`.
+  the keyring through `src/tokenstore.cpp`. `src/progresssync.cpp` keeps a
+  Kavita book's place in step with Kavita over KOReader's sync protocol,
+  naming the book by KOReader's partial MD5 of its file.
 - `src/rsvp.cpp` cuts the book's spoken words into RSVP's flashes, finds
   each one's recognition point and weighs how long it stays up, then shows
   them one by one on a clock of its own or following the voice's word.
