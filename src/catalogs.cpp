@@ -11,11 +11,13 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QNetworkReply>
+#include <QRegularExpression>
 #include <QSaveFile>
 #include <QStandardPaths>
 #include <QUuid>
 
 #include <memory>
+#include <utility>
 
 namespace {
 
@@ -28,6 +30,19 @@ QString serviceName(const QString &id) { return "catalog:" + id; }
 QString hashOf(const QString &text) {
     return QString::fromLatin1(QCryptographicHash::hash(text.toUtf8(), QCryptographicHash::Sha1).toHex());
 }
+
+// The last part of a feed's path: "libraries" for Kavita's list of them.
+QString lastSegment(const QUrl &url) { return url.path().section('/', -1, -1, QString::SectionSkipEmpty).toLower(); }
+
+// What a folder says its books are, as Kavita says of a series in its
+// summary ("Format: Epub"): "epub", "pdf", another, or empty when it
+// doesn't say.
+QString folderFormat(const OpdsEntry &entry) {
+    static const QRegularExpression format("^\\s*Format:\\s*(\\w+)", QRegularExpression::CaseInsensitiveOption);
+    return format.match(entry.summary).captured(1).toLower();
+}
+
+bool readableFormat(const QString &format) { return format == "epub" || format == "pdf"; }
 
 }
 
@@ -187,14 +202,155 @@ void Catalogs::browse(const QString &id) {
     m_searching.clear();
     m_searchTemplate.clear();
     m_feed = {};
+    resetShelves();
+    loadSeries();
     emit browsingChanged();
     emit feedChanged();
     m_history.append(m_base);
     fetchFeed(m_base, false);
+    m_atRoot = true;
+}
+
+void Catalogs::resetShelves() {
+    m_shelves.clear();
+    m_shelf = -1;
+    m_allSources.clear();
+    m_pending.clear();
+    m_atRoot = false;
+    emit shelvesChanged();
+}
+
+QStringList Catalogs::shelves() const {
+    QStringList out;
+    for (const Shelf &s : m_shelves)
+        out.append(s.title);
+    return out;
+}
+
+void Catalogs::showShelf(int index) {
+    if (index < 0 || index >= m_shelves.size() || m_shelves.at(index).url.isEmpty())
+        return;
+    m_shelf = index;
+    emit shelvesChanged();
+    m_history = {m_shelves.at(index).url};
+    m_lastIsSearch = false;
+    m_searching.clear();
+    fetchFeed(m_shelves.at(index).url, false);
+}
+
+// A catalogue whose first page lists its libraries, as Kavita's does, is
+// shown as the books in them rather than as that list: its other lists
+// become shelves to narrow them by, and each collection one more.
+bool Catalogs::setUpShelves(const OpdsFeed &root) {
+    QUrl libraries, collections;
+    QList<Shelf> lists;
+    for (const OpdsEntry &e : root.entries) {
+        if (e.isBook())
+            return false;
+        const QString segment = lastSegment(e.navigation);
+        if (segment == "libraries")
+            libraries = e.navigation;
+        else if (segment == "collections")
+            collections = e.navigation;
+        else
+            lists.append({e.title, e.navigation});
+    }
+    if (libraries.isEmpty())
+        return false;
+    // Where to search, and the catalogue's name, stay from its first page.
+    m_feed = {};
+    m_feed.title = root.title;
+    m_feed.searchTemplate = root.searchTemplate;
+    m_feed.searchDescription = root.searchDescription;
+    emit feedChanged();
+    if (m_feed.searchTemplate.isEmpty() && !m_feed.searchDescription.isEmpty())
+        fetchSearchDescription();
+    fetchAside(libraries, [this, root, lists, collections](const OpdsFeed &found) {
+        QList<Shelf> shelves{{tr("All books"), {}}};
+        for (const OpdsEntry &library : found.entries)
+            if (!library.isBook() && !library.navigation.isEmpty())
+                m_allSources.append(library.navigation);
+        if (m_allSources.isEmpty()) {
+            // No library to read: the first page as it is, after all.
+            m_feed = root;
+            emit feedChanged();
+            fetchCovers();
+            return;
+        }
+        shelves.first().url = m_allSources.first();
+        // Each library is a shelf of its own once there is more than one.
+        if (m_allSources.size() > 1)
+            for (const OpdsEntry &library : found.entries)
+                if (!library.isBook() && !library.navigation.isEmpty())
+                    shelves.append({library.title, library.navigation});
+        shelves.append(lists);
+        m_shelves = shelves;
+        showShelf(0);
+        if (collections.isEmpty())
+            return;
+        fetchAside(collections, [this](const OpdsFeed &found) {
+            for (const OpdsEntry &collection : found.entries)
+                if (!collection.isBook() && !collection.navigation.isEmpty())
+                    m_shelves.append({collection.title, collection.navigation});
+            emit shelvesChanged();
+        });
+    });
+    return true;
+}
+
+// A page fetched beside the one shown, such as the list of libraries.
+void Catalogs::fetchAside(const QUrl &url, const std::function<void(const OpdsFeed &)> &done) {
+    if (!Opds::sameSite(url, m_base))
+        return;
+    QNetworkRequest r = request(url);
+    r.setRawHeader("Accept", "application/atom+xml, application/xml;q=0.9, */*;q=0.1");
+    QNetworkReply *reply = m_network.get(r);
+    m_coverReplies.append(reply);
+    const QString catalog = m_current;
+    connect(reply, &QNetworkReply::finished, this, [this, reply, done, catalog] {
+        reply->deleteLater();
+        m_coverReplies.removeAll(reply);
+        if (catalog != m_current)
+            return;
+        if (reply->error() != QNetworkReply::NoError) {
+            if (reply->error() != QNetworkReply::OperationCanceledError)
+                setError(networkError(reply));
+            return;
+        }
+        const OpdsFeed feed = Opds::parse(reply->read(MaxFeedBytes), reply->url());
+        if (feed.error.isEmpty())
+            done(feed);
+    });
+}
+
+// Which folders hold a single book is kept beside the books, so a book
+// opened once opens again offline, and shows as downloaded.
+void Catalogs::loadSeries() {
+    m_seriesBooks.clear();
+    QFile file(bookDirectory(m_current) + "/folders.json");
+    if (!file.open(QIODevice::ReadOnly))
+        return;
+    const QJsonObject o = QJsonDocument::fromJson(file.readAll()).object();
+    for (auto it = o.begin(); it != o.end(); ++it)
+        m_seriesBooks.insert(it.key(), QFileInfo(it.value().toString()).fileName());
+}
+
+void Catalogs::saveSeries() const {
+    QJsonObject o;
+    for (auto it = m_seriesBooks.cbegin(); it != m_seriesBooks.cend(); ++it)
+        o.insert(it.key(), it.value());
+    QDir().mkpath(bookDirectory(m_current));
+    QSaveFile file(bookDirectory(m_current) + "/folders.json");
+    if (file.open(QIODevice::WriteOnly)) {
+        file.write(QJsonDocument(o).toJson());
+        file.commit();
+    }
 }
 
 void Catalogs::close() {
     cancel();
+    resetShelves();
+    m_seriesBooks.clear();
     m_current.clear();
     m_base.clear();
     m_history.clear();
@@ -282,6 +438,12 @@ void Catalogs::fetchFeed(const QUrl &url, bool append) {
         old->deleteLater();
     }
     clearError();
+    m_atRoot = false;
+    m_openSingle = false;
+    // All books reads its libraries one after another; any other page
+    // stands alone.
+    if (!append)
+        m_pending = !m_allSources.isEmpty() && url == m_allSources.first() ? m_allSources.mid(1) : QList<QUrl>();
     QNetworkRequest r = request(url);
     r.setRawHeader("Accept", "application/atom+xml, application/xml;q=0.9, */*;q=0.1");
     QNetworkReply *reply = m_network.get(r);
@@ -292,6 +454,7 @@ void Catalogs::fetchFeed(const QUrl &url, bool append) {
         if (received > MaxFeedBytes)
             reply->abort();
     });
+    // Read as the request is made, since fetchFeed's caller sets them after.
     connect(reply, &QNetworkReply::finished, this, [this, reply, append] { feedFinished(reply, append); });
     emit busyChanged();
 }
@@ -311,9 +474,36 @@ void Catalogs::feedFinished(QNetworkReply *reply, bool append) {
     const QUrl at = reply->url();
     OpdsFeed feed = Opds::parse(reply->readAll(), at);
     if (!feed.error.isEmpty()) {
+        m_atRoot = m_openSingle = false;
         setError(tr("The library didn't answer with an OPDS catalogue. Check its address."));
         return;
     }
+    const bool atRoot = std::exchange(m_atRoot, false);
+    const bool single = std::exchange(m_openSingle, false);
+    if (atRoot && setUpShelves(feed))
+        return;
+    // A folder with a single book in it is that book: it opens at once.
+    if (single && !append && feed.entries.size() == 1 && feed.entries.first().isBook() && feed.next.isEmpty()) {
+        if (m_history.size() > 1)
+            m_history.removeLast();
+        const OpdsEntry book = feed.entries.first();
+        m_seriesBooks.insert(hashOf(m_singleFrom.toString(QUrl::FullyEncoded)), QFileInfo(bookPath(book)).fileName());
+        saveSeries();
+        emit feedChanged();
+        if (QFileInfo::exists(bookPath(book)))
+            emit bookReady(bookPath(book));
+        else
+            download(book);
+        return;
+    }
+    // Folders of books omareader can't read, such as comics, are left out.
+    feed.entries.removeIf([](const OpdsEntry &e) {
+        const QString format = folderFormat(e);
+        return !e.isBook() && !format.isEmpty() && !readableFormat(format);
+    });
+    // The next library follows the last page of the one before.
+    if (feed.next.isEmpty() && !m_pending.isEmpty())
+        feed.next = m_pending.takeFirst();
     if (append) {
         m_feed.entries.append(feed.entries);
         m_feed.next = feed.next;
@@ -396,14 +586,21 @@ QVariantList Catalogs::entries() const {
     QVariantList out;
     for (const OpdsEntry &e : m_feed.entries) {
         const QString cover = e.cover.isEmpty() ? QString() : coverPath(e.cover);
+        // A folder that says it holds an EPUB or a PDF, as a Kavita series
+        // does, is shown as the book it is.
+        const QString format = e.isBook() ? e.format : folderFormat(e);
+        const bool book = e.isBook() || readableFormat(format);
+        const QString known = e.isBook() ? QString() : m_seriesBooks.value(hashOf(e.navigation.toString(QUrl::FullyEncoded)));
+        const bool downloaded = e.isBook() ? QFileInfo::exists(bookPath(e))
+                                           : !known.isEmpty() && QFileInfo::exists(bookDirectory(m_current) + "/" + known);
         out.append(QVariantMap{
             {"title", e.title},
             {"author", e.author},
             {"summary", e.summary},
-            {"book", e.isBook()},
-            {"format", e.format},
+            {"book", book},
+            {"format", book ? format : QString()},
             {"cover", !cover.isEmpty() && QFileInfo::exists(cover) ? QUrl::fromLocalFile(cover).toString() : QString()},
-            {"downloaded", e.isBook() && QFileInfo::exists(bookPath(e))},
+            {"downloaded", downloaded},
         });
     }
     return out;
@@ -418,9 +615,17 @@ void Catalogs::openEntry(int index) {
         return;
     const OpdsEntry entry = m_feed.entries.at(index);
     if (!entry.isBook()) {
+        // A folder known to hold one book opens it, offline too.
+        const QString known = m_seriesBooks.value(hashOf(entry.navigation.toString(QUrl::FullyEncoded)));
+        if (!known.isEmpty() && QFileInfo::exists(bookDirectory(m_current) + "/" + known)) {
+            emit bookReady(bookDirectory(m_current) + "/" + known);
+            return;
+        }
         m_lastIsSearch = false;
         m_history.append(entry.navigation);
         fetchFeed(entry.navigation, false);
+        m_openSingle = true;
+        m_singleFrom = entry.navigation;
         return;
     }
     const QString path = bookPath(entry);

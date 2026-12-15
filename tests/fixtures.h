@@ -43,6 +43,15 @@ QByteArray opdsRoot(const QString &base);
 QByteArray opdsLibrary(const QString &base);
 QByteArray opdsLibraryPage2(const QString &base);
 QByteArray openSearchDescription(const QString &base);
+// Kavita's own first page: its lists, All Libraries and All Collections;
+// the list of libraries (Fiction, as above, and Stories, whose series are an
+// EPUB, a comic archive and a two-volume EPUB); a series' feed; and the
+// list of collections, with one.
+QByteArray kavitaRoot(const QString &base);
+QByteArray kavitaLibraries(const QString &base);
+QByteArray kavitaStories(const QString &base);
+QByteArray kavitaSeries(const QString &base, int number, int books);
+QByteArray kavitaCollections(const QString &base);
 }
 
 // A tiny HTTP/1.1 server on localhost that answers each request with a

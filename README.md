@@ -188,10 +188,13 @@ plain file, and is shown with its key cut short. A catalogue that asks for a
 user name and password takes them in the address
 (`https://user:password@host/opds`).
 
-Each library is a tab. Its libraries, collections and series open like
-folders; Backspace goes back and / searches, when the server offers search.
-Only EPUB and PDF books are listed, since comic archives have no text to read
-aloud. Opening a book downloads it once into
+Each library is a tab. A Kavita library opens on all its books at once,
+every library's in turn, with a menu to show only one of its lists instead
+(On Deck, Want to Read, a collection…). A series of a single book shows as
+that book and opens it. Any other catalogue opens on its first page, whose
+folders open like folders. Backspace goes back and / searches, when the
+server offers search. Only EPUB and PDF books are listed, since comic
+archives have no text to read aloud. Opening a book downloads it once into
 `~/.local/share/omareader/omareader/remote`, and it joins your library like
 any other book, opening offline from then on. Forgetting it in the library
 moves that copy to the trash; the book on the server is never touched.

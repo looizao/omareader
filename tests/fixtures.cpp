@@ -365,3 +365,75 @@ QByteArray Fixtures::openSearchDescription(const QString &base) {
 </OpenSearchDescription>)xml";
     return xml.replace("BASE", base).toUtf8();
 }
+
+QByteArray Fixtures::kavitaRoot(const QString &base) {
+    QString xml = R"xml(<?xml version="1.0" encoding="utf-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <id>root</id>
+  <title>Kavita</title>
+  <link rel="search" type="application/opensearchdescription+xml" href="BASE/search"/>
+  <entry><id>onDeck</id><title>On Deck</title>
+    <link rel="subsection" type="application/atom+xml;profile=opds-catalog;kind=navigation" href="BASE/on-deck"/></entry>
+  <entry><id>wantToRead</id><title>Want to Read</title>
+    <link rel="subsection" type="application/atom+xml;profile=opds-catalog;kind=navigation" href="BASE/want-to-read"/></entry>
+  <entry><id>allLibraries</id><title>All Libraries</title>
+    <link rel="subsection" type="application/atom+xml;profile=opds-catalog;kind=navigation" href="BASE/libraries"/></entry>
+  <entry><id>allCollections</id><title>All Collections</title>
+    <link rel="subsection" type="application/atom+xml;profile=opds-catalog;kind=navigation" href="BASE/collections"/></entry>
+</feed>)xml";
+    return xml.replace("BASE", base).toUtf8();
+}
+
+QByteArray Fixtures::kavitaLibraries(const QString &base) {
+    QString xml = R"xml(<?xml version="1.0" encoding="utf-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <id>libraries</id>
+  <title>All Libraries</title>
+  <entry><id>1</id><title>Fiction</title>
+    <link rel="subsection" type="application/atom+xml;profile=opds-catalog;kind=navigation" href="BASE/libraries/1"/></entry>
+  <entry><id>2</id><title>Stories</title>
+    <link rel="subsection" type="application/atom+xml;profile=opds-catalog;kind=navigation" href="BASE/libraries/2"/></entry>
+</feed>)xml";
+    return xml.replace("BASE", base).toUtf8();
+}
+
+QByteArray Fixtures::kavitaStories(const QString &base) {
+    QString xml = R"xml(<?xml version="1.0" encoding="utf-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <id>library-Stories</id>
+  <title>Stories</title>
+  <entry><id>7</id><title>A Short Story</title><summary>Format: Epub</summary>
+    <author><name>Someone</name></author>
+    <link rel="subsection" type="application/atom+xml;profile=opds-catalog;kind=navigation" href="BASE/series/7"/></entry>
+  <entry><id>9</id><title>A Comic Series</title><summary>Format: Archive</summary>
+    <link rel="subsection" type="application/atom+xml;profile=opds-catalog;kind=navigation" href="BASE/series/9"/></entry>
+  <entry><id>8</id><title>Two Volumes</title><summary>Format: Epub</summary>
+    <link rel="subsection" type="application/atom+xml;profile=opds-catalog;kind=navigation" href="BASE/series/8"/></entry>
+</feed>)xml";
+    return xml.replace("BASE", base).toUtf8();
+}
+
+QByteArray Fixtures::kavitaSeries(const QString &base, int number, int books) {
+    QString entries;
+    for (int i = 0; i < books; ++i)
+        entries += QString(R"xml(  <entry><id>%1%2</id><title>Volume %2</title><summary>File Type: epub+zip</summary>
+    <link rel="http://opds-spec.org/acquisition/open-access" type="application/epub+zip" href="BASE/series/%1/chapter/%2/download/book.epub"/></entry>
+)xml").arg(number).arg(i + 1);
+    QString xml = R"xml(<?xml version="1.0" encoding="utf-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <id>series</id>
+  <title>A Series</title>
+ENTRIES</feed>)xml";
+    return xml.replace("ENTRIES", entries).replace("BASE", base).toUtf8();
+}
+
+QByteArray Fixtures::kavitaCollections(const QString &base) {
+    QString xml = R"xml(<?xml version="1.0" encoding="utf-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <id>collections</id>
+  <title>All Collections</title>
+  <entry><id>3</id><title>Favourites</title>
+    <link rel="subsection" type="application/atom+xml;profile=opds-catalog;kind=navigation" href="BASE/collections/3"/></entry>
+</feed>)xml";
+    return xml.replace("BASE", base).toUtf8();
+}

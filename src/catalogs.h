@@ -9,7 +9,10 @@
 #include <QPointer>
 #include <QSet>
 #include <QTimer>
+#include <QStringList>
 #include <QVariantList>
+
+#include <functional>
 
 #include <memory>
 
@@ -44,6 +47,12 @@ class Catalogs : public QObject {
     Q_PROPERTY(QString downloading READ downloading NOTIFY busyChanged)
     Q_PROPERTY(double downloadProgress READ downloadProgress NOTIFY progressChanged)
     Q_PROPERTY(QString error READ error NOTIFY errorChanged)
+    // A catalogue that lists its libraries, as Kavita does, opens on every
+    // book in them, with these to narrow it: "All books" first, then each
+    // list the catalogue keeps (On Deck, Want to Read, its collections…).
+    // Empty for any other catalogue, which opens on its first page.
+    Q_PROPERTY(QStringList shelves READ shelves NOTIFY shelvesChanged)
+    Q_PROPERTY(int shelf READ shelf NOTIFY shelvesChanged)
 
 public:
     explicit Catalogs(const QString &directory = {}, TokenStore *tokens = nullptr, QObject *parent = nullptr);
@@ -63,6 +72,8 @@ public:
     QString downloading() const { return m_download ? m_downloadTitle : QString(); }
     double downloadProgress() const { return m_downloadProgress; }
     QString error() const { return m_error; }
+    QStringList shelves() const;
+    int shelf() const { return m_shelf; }
 
     // Adds a catalogue and returns its id, or an empty string with the
     // reason in error when the address isn't an http(s) one or the keyring
@@ -91,6 +102,8 @@ public:
     // Leaves the catalogue for the library.
     Q_INVOKABLE void close();
     Q_INVOKABLE void clearError();
+    // Shows one of the shelves, by its place in shelves.
+    Q_INVOKABLE void showShelf(int index);
 
     void setTimeout(int milliseconds) { m_timeout.setInterval(milliseconds); }
     void setMaxBookBytes(qint64 bytes) { m_maxBookBytes = bytes; }
@@ -102,6 +115,7 @@ signals:
     void busyChanged();
     void progressChanged();
     void errorChanged();
+    void shelvesChanged();
     // A book is downloaded and ready to open.
     void bookReady(const QString &path);
 
@@ -124,6 +138,11 @@ private:
     QString bookPath(const OpdsEntry &entry) const;
     QString coverPath(const QUrl &url) const;
     void setError(const QString &error);
+    bool setUpShelves(const OpdsFeed &root);
+    void fetchAside(const QUrl &url, const std::function<void(const OpdsFeed &)> &done);
+    void resetShelves();
+    void loadSeries();
+    void saveSeries() const;
     QString networkError(QNetworkReply *reply) const;
 
     QString m_directory;
@@ -149,4 +168,24 @@ private:
     bool m_lastIsSearch = false;
     QSet<QString> m_coverFailed;
     QString m_error;
+
+    struct Shelf {
+        QString title;
+        QUrl url;
+    };
+    QList<Shelf> m_shelves;
+    int m_shelf = -1;
+    // Every library's first page, read one after another as All books.
+    QList<QUrl> m_allSources;
+    // The libraries All books hasn't reached yet.
+    QList<QUrl> m_pending;
+    // Whether the page asked for is the catalogue's first.
+    bool m_atRoot = false;
+    // Whether the page asked for is a folder that may hold one book only,
+    // which is then opened in its place.
+    bool m_openSingle = false;
+    QUrl m_singleFrom;
+    // Folders that turned out to hold one book: a hash of the folder's
+    // address (which carries the key) and the book's file name.
+    QHash<QString, QString> m_seriesBooks;
 };

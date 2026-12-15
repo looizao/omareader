@@ -4897,6 +4897,176 @@ private slots:
         QVERIFY(QFileInfo::exists(path));
     }
 
+    // A Kavita catalogue opens on every book, with its lists to narrow them.
+    FakeHttpServer::Response kavita(const FakeHttpServer::Request &r, const QString &base, const QByteArray &epub) {
+        const QByteArray path = r.target;
+        const QList<QPair<QByteArray, QByteArray>> atom{{"Content-Type", "application/atom+xml"}};
+        const QByteArray k = "/api/opds/sekret";
+        if (path == k)
+            return {200, Fixtures::kavitaRoot(base), atom};
+        if (path == k + "/libraries")
+            return {200, Fixtures::kavitaLibraries(base), atom};
+        if (path == k + "/collections")
+            return {200, Fixtures::kavitaCollections(base), atom};
+        if (path == k + "/libraries/1")
+            return {200, Fixtures::opdsLibrary(base), atom};
+        if (path == k + "/libraries/1?pageNumber=2" || path == k + "/collections/3")
+            return {200, Fixtures::opdsLibraryPage2(base), atom};
+        if (path == k + "/libraries/2")
+            return {200, Fixtures::kavitaStories(base), atom};
+        if (path == k + "/series/7")
+            return {200, Fixtures::kavitaSeries(base, 7, 1), atom};
+        if (path == k + "/series/8")
+            return {200, Fixtures::kavitaSeries(base, 8, 2), atom};
+        if (path == k + "/on-deck" || path == k + "/want-to-read")
+            return {200, Fixtures::kavitaStories(base), atom};
+        if (path == k + "/search")
+            return {200, Fixtures::openSearchDescription(base), {}};
+        if (path.endsWith("/download/book.epub"))
+            return {200, epub, {{"Content-Type", "application/epub+zip"}}};
+        return {404, "missing", {}};
+    }
+
+    void catalogsShowEveryBookOfAKavitaLibrary() {
+        QTemporaryDir dir;
+        QTemporaryDir books;
+        Fixtures::writeEpub(books.filePath("story.epub"), {});
+        QFile epubFile(books.filePath("story.epub"));
+        QVERIFY(epubFile.open(QIODevice::ReadOnly));
+        const QByteArray epub = epubFile.readAll();
+        QString base;
+        FakeHttpServer server([&](const FakeHttpServer::Request &r) { return kavita(r, base, epub); });
+        base = server.url() + "/api/opds/sekret";
+        MemoryTokenStore tokens;
+        Catalogs catalogs(dir.path(), &tokens);
+        const QString id = catalogs.add("Kavita", base);
+        catalogs.browse(id);
+
+        // Every library's books, not Kavita's list of lists; then the lists
+        // and collections to narrow them by.
+        QTRY_COMPARE(catalogs.entries().size(), 4);
+        QCOMPARE(catalogs.shelf(), 0);
+        QVERIFY(!catalogs.canGoBack());
+        QTRY_COMPARE(catalogs.shelves(),
+                     QStringList({"All books", "Fiction", "Stories", "On Deck", "Want to Read", "Favourites"}));
+        QTRY_VERIFY(catalogs.canSearch());
+        QVERIFY(catalogs.hasMore());
+        catalogs.loadMore();
+        QTRY_COMPARE(catalogs.entries().size(), 5);
+        // The next library follows the last page of the first.
+        QVERIFY(catalogs.hasMore());
+        catalogs.loadMore();
+        QTRY_COMPARE(catalogs.entries().size(), 7);
+        QVERIFY(!catalogs.hasMore());
+        // A series of EPUBs shows as a book; a series of comics isn't there.
+        const QVariantMap story = catalogs.entries().at(5).toMap();
+        QCOMPARE(story.value("title").toString(), QString("A Short Story"));
+        QVERIFY(story.value("book").toBool());
+        QCOMPARE(story.value("format").toString(), QString("epub"));
+        QVERIFY(!story.value("downloaded").toBool());
+        QCOMPARE(catalogs.entries().at(6).toMap().value("title").toString(), QString("Two Volumes"));
+
+        // A series of one book opens that book, staying on the same page.
+        QSignalSpy ready(&catalogs, &Catalogs::bookReady);
+        catalogs.openEntry(5);
+        QTRY_COMPARE(ready.count(), 1);
+        const QString path = ready.first().first().toString();
+        QVERIFY(QFileInfo::exists(path));
+        QVERIFY(!catalogs.canGoBack());
+        QCOMPARE(catalogs.entries().size(), 7);
+        QVERIFY(catalogs.entries().at(5).toMap().value("downloaded").toBool());
+        // Which series held it is kept, without the key, and opens offline.
+        QFile folders(catalogs.bookDirectory(id) + "/folders.json");
+        QVERIFY(folders.open(QIODevice::ReadOnly));
+        QVERIFY(!folders.readAll().contains("sekret"));
+        const int requests = int(server.requests.size());
+        catalogs.openEntry(5);
+        QCOMPARE(ready.count(), 2);
+        QCOMPARE(ready.last().first().toString(), path);
+        QCOMPARE(int(server.requests.size()), requests);
+        Catalogs again(dir.path(), &tokens);
+        again.browse(id);
+        QTRY_COMPARE(again.entries().size(), 4);
+        again.loadMore();
+        QTRY_COMPARE(again.entries().size(), 5);
+        again.loadMore();
+        QTRY_COMPARE(again.entries().size(), 7);
+        QVERIFY(again.entries().at(5).toMap().value("downloaded").toBool());
+
+        // A series of more than one opens as a folder.
+        catalogs.openEntry(6);
+        QTRY_COMPARE(catalogs.entries().size(), 2);
+        QVERIFY(catalogs.canGoBack());
+        QCOMPARE(ready.count(), 2);
+        catalogs.back();
+        QTRY_COMPARE(catalogs.entries().size(), 4);
+
+        // A shelf shows its books alone, and All books all of them again.
+        catalogs.showShelf(int(catalogs.shelves().indexOf("Favourites")));
+        QTRY_COMPARE(catalogs.entries().size(), 1);
+        QCOMPARE(catalogs.entries().first().toMap().value("title").toString(), QString("Through the Looking-Glass"));
+        QVERIFY(!catalogs.hasMore());
+        QVERIFY(!catalogs.canGoBack());
+        catalogs.showShelf(0);
+        QTRY_COMPARE(catalogs.entries().size(), 4);
+        QVERIFY(catalogs.hasMore());
+
+        // A catalogue that lists no libraries opens on its first page as before.
+        catalogs.close();
+        QVERIFY(catalogs.shelves().isEmpty());
+    }
+
+    void catalogWindowOffersTheShelves() {
+        QTemporaryDir dir;
+        QString base;
+        FakeHttpServer server([&](const FakeHttpServer::Request &r) { return kavita(r, base, {}); });
+        base = server.url() + "/api/opds/sekret";
+        AppWindow app(dir.path());
+        QVERIFY(app.show());
+        const QString id = app.catalogs.add("Kavita", base);
+        QTest::keyClick(app.window, Qt::Key_L);
+        app.catalogs.browse(id);
+        QTRY_VERIFY(app.items("catalogEntry").size() >= 4);
+        QTRY_COMPARE(app.items("catalogShelves").size(), 1);
+        QQuickItem *picker = app.items("catalogShelves").first();
+        QCOMPARE(picker->property("displayText").toString(), QString("All books"));
+        // The pages that fit on screen come on their own, the next library's too.
+        QTRY_COMPARE(app.items("catalogEntry").size(), 7);
+        QVERIFY(!app.catalogs.hasMore());
+        QImage shot = app.grab("catalog-all-books");
+        QVERIFY(brightPixels(shot, app.area(shot, picker), 120) > 20);
+        // Inside a folder, the page's title takes its place, with Back.
+        app.catalogs.openEntry(6);
+        QTRY_COMPARE(app.items("catalogEntry").size(), 2);
+        QTRY_COMPARE(app.items("catalogShelves").size(), 0);
+        QCOMPARE(app.items("catalogBackButton").size(), 1);
+        QTest::keyClick(app.window, Qt::Key_Escape);
+        QTRY_COMPARE(app.items("catalogShelves").size(), 1);
+    }
+
+    // To look at a real catalogue by hand: OMAREADER_REAL_CATALOG names a
+    // catalogue whose address is in the keyring, and the shots show it.
+    void catalogWindowShowsARealCatalogue() {
+        const QString id = qEnvironmentVariable("OMAREADER_REAL_CATALOG");
+        if (id.isEmpty())
+            QSKIP("Set OMAREADER_REAL_CATALOG to look at a real catalogue.");
+        KeyringTokenStore keyring;
+        const QString address = keyring.read("catalog:" + id);
+        QVERIFY(!address.isEmpty());
+        QTemporaryDir dir;
+        AppWindow app(dir.path());
+        QVERIFY(app.show());
+        const QString added = app.catalogs.add("Kavita", address);
+        QTest::keyClick(app.window, Qt::Key_L);
+        app.catalogs.browse(added);
+        QTRY_VERIFY_WITH_TIMEOUT(app.items("catalogShelves").size() == 1 && app.items("catalogEntry").size() > 4, 20000);
+        QTRY_VERIFY_WITH_TIMEOUT(!app.catalogs.busy(), 20000);
+        QTest::qWait(3000);
+        app.grab("real-catalog");
+        qInfo() << "entries" << app.catalogs.entries().size() << "more" << app.catalogs.hasMore() << "shelves" << app.catalogs.shelves();
+        app.catalogs.remove(added);
+    }
+
     void catalogsExplainARefusedKey() {
         QTemporaryDir dir;
         FakeHttpServer server([](const FakeHttpServer::Request &) -> FakeHttpServer::Response { return {401, "no", {}}; });
@@ -4936,6 +5106,8 @@ private slots:
                 return {200, Fixtures::opdsRoot(base), atom};
             if (r.target == "/api/opds/k/libraries/1")
                 return {200, Fixtures::opdsLibrary(base), atom};
+            if (r.target == "/api/opds/k/libraries/1?pageNumber=2")
+                return {200, Fixtures::opdsLibraryPage2(base), atom};
             return {404, "", {}};
         });
         base = server.url() + "/api/opds/k";
@@ -4952,7 +5124,9 @@ private slots:
         app.catalogs.browse(id);
         QTRY_COMPARE(app.items("catalogEntry").size(), 1);
         app.catalogs.openEntry(0);
-        QTRY_COMPARE(app.items("catalogEntry").size(), 4);
+        // Its second page comes on its own, since the first fits on screen.
+        QTRY_COMPARE(app.items("catalogEntry").size(), 5);
+        QTRY_VERIFY(!app.catalogs.busy());
         QCOMPARE(app.items("catalogIntro").size(), 0);
         QCOMPARE(app.items("catalogBackButton").size(), 1);
         const QImage shot = app.grab("catalog-library");

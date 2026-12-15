@@ -27,7 +27,7 @@ FocusScope {
         else if (removeDialog.opened)
             removeDialog.close()
         else if (catalogs.busy)
-            catalogs.cancel()
+            root.stopLoading()
         else if (searchField.activeFocus) {
             searchField.clear()
             grid.forceActiveFocus()
@@ -71,11 +71,29 @@ FocusScope {
         onActivated: catalogs.refresh()
     }
 
+    // A page that doesn't fill the view never scrolls to its end, so the
+    // next one is asked for as soon as it shows. Stopped by hand, it waits
+    // for a scroll or another page.
+    property bool autoFill: true
+    property int shownEntries: 0
+    function fillView() {
+        if (root.autoFill && grid.visible && grid.atYEnd && catalogs.hasMore && !catalogs.busy)
+            catalogs.loadMore()
+    }
+    function stopLoading() {
+        root.autoFill = false
+        catalogs.cancel()
+    }
+
     Connections {
         target: catalogs
         function onFeedChanged() {
             if (grid.currentIndex >= grid.count)
                 grid.currentIndex = 0
+            if (catalogs.entries.length < root.shownEntries)
+                root.autoFill = true
+            root.shownEntries = catalogs.entries.length
+            Qt.callLater(root.fillView)
         }
     }
 
@@ -180,8 +198,29 @@ FocusScope {
                 ToolTip.visible: hovered
                 ToolTip.text: qsTr("The page before (Backspace)")
             }
+            // Every book in the catalogue, or one of its lists.
+            ComboBox {
+                id: shelfPicker
+                objectName: "catalogShelves"
+                readonly property bool shown: catalogs.shelves.length > 0 && !catalogs.canGoBack && catalogs.searching === ""
+                visible: shown
+                Layout.preferredWidth: 240
+                model: catalogs.shelves
+                currentIndex: catalogs.shelf
+                onActivated: index => {
+                    catalogs.showShelf(index)
+                    grid.forceActiveFocus()
+                }
+                ToolTip.visible: hovered && !popup.visible
+                ToolTip.text: qsTr("Show every book, or only one of the library's lists")
+            }
+            Item {
+                Layout.fillWidth: true
+                visible: shelfPicker.shown
+            }
             Label {
                 Layout.fillWidth: true
+                visible: !shelfPicker.shown
                 text: catalogs.searching !== "" ? qsTr("Results for “%1”").arg(catalogs.searching) : catalogs.title
                 textFormat: Text.PlainText
                 elide: Text.ElideRight
@@ -232,7 +271,7 @@ FocusScope {
             Button {
                 flat: true
                 text: qsTr("Stop")
-                onClicked: catalogs.cancel()
+                onClicked: root.stopLoading()
             }
         }
 
@@ -262,7 +301,10 @@ FocusScope {
             Keys.onReturnPressed: root.openCurrent()
             Keys.onEnterPressed: root.openCurrent()
             // The next page comes as the end comes into view.
-            onAtYEndChanged: if (atYEnd && catalogs.hasMore && !catalogs.busy) catalogs.loadMore()
+            onAtYEndChanged: {
+                root.autoFill = true
+                root.fillView()
+            }
 
             delegate: Item {
                 id: card
