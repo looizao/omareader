@@ -138,6 +138,13 @@ Popup {
                 onToggled: server.engines = checked ? server.engines.concat(["qwen"])
                                                     : server.engines.filter(e => e !== "qwen")
             }
+            Switch {
+                objectName: "serverStreaming"
+                Layout.topMargin: 6
+                text: qsTr("Read aloud through the server what isn't ready yet")
+                checked: server.streaming
+                onToggled: server.streaming = checked
+            }
             Label {
                 Layout.fillWidth: true
                 text: qsTr("Each engine reads in its default voice, or the first that reads the book's language. Kokoro goes first, being quicker. Press P on a book in the library, or the server button in the reader, to send it.")

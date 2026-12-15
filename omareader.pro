@@ -46,6 +46,7 @@ HEADERS += \
     src/qwen.h \
     src/reader.h \
     src/remoteserver.h \
+    src/remotesynthesizer.h \
     src/rsvp.h \
     src/speech.h \
     src/stats.h \
@@ -85,6 +86,7 @@ SOURCES += \
     src/qwen.cpp \
     src/reader.cpp \
     src/remoteserver.cpp \
+    src/remotesynthesizer.cpp \
     src/rsvp.cpp \
     src/speech.cpp \
     src/stats.cpp \

@@ -51,6 +51,7 @@
 #include "httpserver.h"
 #include "preprocessserver.h"
 #include "remoteserver.h"
+#include "remotesynthesizer.h"
 #include "tokenstore.h"
 #include "cli.h"
 #include "dictionary.h"
@@ -5533,7 +5534,10 @@ private slots:
         QQuickItem *pairButton = app.items("serverPairButton").first();
         QTest::mouseClick(app.window, Qt::LeftButton, {}, pairButton->mapToScene(QPointF(pairButton->width() / 2, pairButton->height() / 2)).toPoint());
         QTRY_COMPARE(app.items("serverPairedLabel").size(), 1);
-        app.grab("server-dialog-paired");
+        QCOMPARE(app.items("serverStreaming").size(), 1);
+        QVERIFY(!app.items("serverStreaming").first()->property("checked").toBool());
+        shot = app.grab("server-dialog-paired");
+        QVERIFY(brightPixels(shot, app.area(shot, app.items("serverStreaming").first()), 120) > 20);
         QMetaObject::invokeMethod(dialog, "close");
         // Gone, not only closing: a modal popup on its way out still holds the keys.
         QTRY_VERIFY(!dialog->property("visible").toBool());
@@ -5556,6 +5560,101 @@ private slots:
         app.server.unpair();
         QSettings().remove("server");
         QSettings().remove("voice");
+    }
+
+    void remoteSynthesizerReadsThroughTheServerOrFallsBack() {
+        QSettings().remove("server");
+        QTemporaryDir dir;
+        auto host = std::make_unique<PreprocessServer>(dir.filePath("server"));
+        // OMAREADER_REAL_KOKO and OMAREADER_REAL_MODELS run it with the real
+        // voice, to check by hand; the suite uses the fake one.
+        const bool real = !qEnvironmentVariableIsEmpty("OMAREADER_REAL_KOKO");
+        if (real)
+            host->setOverrides(qEnvironmentVariable("OMAREADER_REAL_KOKO"), qEnvironmentVariable("OMAREADER_REAL_MODELS"));
+        else
+            host->setOverrides(fakeKoko(dir).binary, dir.path());
+        QVERIFY(host->start(0, false));
+        MemoryTokenStore tokens;
+        AudioCache cache(dir.filePath("audio"));
+        RemoteServer client(&cache, &tokens, dir.filePath("client"));
+        client.pair("127.0.0.1:" + QString::number(host->port()), host->newPairingCode());
+        QTRY_VERIFY(client.paired());
+
+        SynthesisOptions options;
+        options.voice = VoiceSettings::recommended(Engine::Kokoro);
+        QVERIFY(options.voice.set("volume", 50));
+        const QList<Synthesizer::Line> lines{{0, "Hello there."}, {1, "Then she left."}, {2, "The end."}};
+        auto *tone = new ToneSynthesizer;
+        RemoteSynthesizer remote(std::unique_ptr<Synthesizer>(tone), &client);
+        remote.setBook("0123456789abcdef");
+        remote.setPatience(3000);
+        QHash<int, SpokenSentence> heard;
+        int finished = 0;
+        bool lastOk = false;
+        connect(&remote, &Synthesizer::sentenceReady, this, [&](int id, const SpokenSentence &s) { heard.insert(id, s); });
+        connect(&remote, &Synthesizer::finished, this, [&](bool ok) {
+            ++finished;
+            lastOk = ok;
+        });
+
+        // The server says every sentence; this computer's voice says nothing.
+        QVERIFY(remote.start(options, lines));
+        QTRY_COMPARE_WITH_TIMEOUT(finished, 1, 15000);
+        QVERIFY(lastOk);
+        QCOMPARE(heard.size(), 3);
+        QVERIFY(tone->asked.isEmpty());
+        QVERIFY(!remote.fellBack());
+        // The fake voice's three samples; the real one's whole sentence.
+        if (real) {
+            QVERIFY(heard.value(0).audio.seconds() > 0.5);
+            QVERIFY(heard.value(0).words.size() >= 2); // Kokoro counts the full stop too
+        } else {
+            QCOMPARE(heard.value(0).audio.frames(), qint64(3));
+            QCOMPARE(heard.value(0).words.size(), 1);
+        }
+
+        // Gone, the server is replaced by this computer's voice.
+        host.reset();
+        heard.clear();
+        QVERIFY(remote.start(options, lines));
+        QTRY_COMPARE_WITH_TIMEOUT(finished, 2, 15000);
+        QVERIFY(lastOk);
+        QVERIFY(remote.fellBack());
+        QCOMPARE(tone->asked.size(), 3);
+        QCOMPARE(heard.size(), 3);
+
+        // Not paired at all: the same.
+        client.unpair();
+        tone->asked.clear();
+        QVERIFY(remote.start(options, lines.mid(0, 1)));
+        QTRY_COMPARE(finished, 3);
+        QCOMPARE(tone->asked.size(), 1);
+        QSettings().remove("server");
+    }
+
+    void remoteSynthesizerHandsOverWhatTheServerCantSay() {
+        QSettings().remove("server");
+        QTemporaryDir dir;
+        // A server without a voice set up: it refuses, and the laptop reads.
+        PreprocessServer host(dir.filePath("server"));
+        host.setOverrides(dir.filePath("no-koko"), dir.filePath("no-models"));
+        QVERIFY(host.start(0, false));
+        MemoryTokenStore tokens;
+        AudioCache cache(dir.filePath("audio"));
+        RemoteServer client(&cache, &tokens, dir.filePath("client"));
+        client.pair("127.0.0.1:" + QString::number(host.port()), host.newPairingCode());
+        QTRY_VERIFY(client.paired());
+        SynthesisOptions options;
+        options.voice = VoiceSettings::recommended(Engine::Kokoro);
+        auto *tone = new ToneSynthesizer;
+        RemoteSynthesizer remote(std::unique_ptr<Synthesizer>(tone), &client);
+        int finished = 0;
+        connect(&remote, &Synthesizer::finished, this, [&] { ++finished; });
+        QVERIFY(remote.start(options, {{0, "One."}, {1, "Two."}}));
+        QTRY_COMPARE_WITH_TIMEOUT(finished, 1, 15000);
+        QVERIFY(remote.fellBack());
+        QCOMPARE(tone->asked.size(), 2);
+        QSettings().remove("server");
     }
 
     void webImportFetchesOnlyThePage() {

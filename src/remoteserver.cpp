@@ -59,6 +59,7 @@ RemoteServer::RemoteServer(AudioCache *cache, TokenStore *tokens, const QString 
     m_serverId = settings.value("server/id").toString();
     m_name = settings.value("server/name").toString();
     m_engines = settings.value("server/engines", Engine::all()).toStringList();
+    m_streaming = settings.value("server/streaming", false).toBool();
     m_retry.setInterval(30000);
     m_retry.setSingleShot(true);
     connect(&m_retry, &QTimer::timeout, this, &RemoteServer::resumeAll);
@@ -88,6 +89,24 @@ void RemoteServer::setEngines(const QStringList &engines) {
     m_engines = clean;
     QSettings().setValue("server/engines", m_engines);
     emit enginesChanged();
+}
+
+void RemoteServer::setStreaming(bool streaming) {
+    if (streaming == m_streaming)
+        return;
+    m_streaming = streaming;
+    QSettings().setValue("server/streaming", m_streaming);
+    emit streamingChanged();
+}
+
+QNetworkReply *RemoteServer::send(const QByteArray &verb, const QString &path, const QByteArray &body, int timeout) {
+    if (!paired())
+        return nullptr;
+    QNetworkRequest r = request(path);
+    r.setTransferTimeout(timeout);
+    if (!body.isEmpty())
+        r.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
+    return m_network.sendCustomRequest(r, verb, body);
 }
 
 void RemoteServer::setError(const QString &error) {

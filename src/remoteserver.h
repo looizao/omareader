@@ -32,6 +32,9 @@ class RemoteServer : public QObject {
     Q_PROPERTY(QString error READ error NOTIFY errorChanged)
     // Which engines books are pre-processed with; both until one is chosen.
     Q_PROPERTY(QStringList engines READ engines WRITE setEngines NOTIFY enginesChanged)
+    // Whether reading aloud asks the server for what isn't kept yet,
+    // falling back to this computer's voice when it can't answer.
+    Q_PROPERTY(bool streaming READ streaming WRITE setStreaming NOTIFY streamingChanged)
     // Moves on whenever any book's progress does, for bindings to follow.
     Q_PROPERTY(int revision READ revision NOTIFY progressChanged)
 
@@ -48,6 +51,11 @@ public:
     QStringList engines() const { return m_engines; }
     void setEngines(const QStringList &engines);
     int revision() const { return m_revision; }
+    bool streaming() const { return m_streaming; }
+    void setStreaming(bool streaming);
+    // A request to the paired server, its token included; null when none
+    // is paired.
+    QNetworkReply *send(const QByteArray &verb, const QString &path, const QByteArray &body = {}, int timeout = 30000);
 
     // Pairs with the server at an address (host:port, or a URL) with the
     // code `omareader pair` printed there.
@@ -73,6 +81,7 @@ signals:
     void busyChanged();
     void errorChanged();
     void enginesChanged();
+    void streamingChanged();
     void progressChanged();
     // More of a book's audio arrived from the server.
     void audioArrived(const QString &book);
@@ -119,4 +128,5 @@ private:
     QTimer m_retry;
     QSet<QString> m_offline;
     int m_revision = 0;
+    bool m_streaming = false;
 };

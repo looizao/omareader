@@ -1,5 +1,8 @@
 #include "narrator.h"
 
+#include "remoteserver.h"
+#include "remotesynthesizer.h"
+
 #include "language.h"
 
 #include <QSettings>
@@ -92,6 +95,8 @@ void Narrator::setBook(BookPtr book) {
     m_word = -1;
     if (m_cached)
         m_cached->setBook(bookKey());
+    if (m_remoteSynth)
+        m_remoteSynth->setBook(bookKey());
     if (m_book)
         m_cache->remember(bookKey(), m_book->path);
     emit positionChanged();
@@ -110,10 +115,20 @@ void Narrator::clearKeptAudio() {
     emit keptAudioChanged();
 }
 
+void Narrator::setRemoteServer(RemoteServer *server) {
+    m_remote = server;
+    m_synth.reset();
+    m_cached = nullptr;
+    m_remoteSynth = nullptr;
+}
+
+bool Narrator::throughServer() const { return m_remote && m_remote->paired() && m_remote->streaming(); }
+
 void Narrator::setAudioCache(AudioCache *cache) {
     m_cache = cache ? cache : &m_ownCache;
     m_synth.reset();
     m_cached = nullptr;
+    m_remoteSynth = nullptr;
 }
 
 namespace {
@@ -550,11 +565,22 @@ void Narrator::restart() {
 
 void Narrator::ensureSynthesizer() {
     if (m_synth && m_synth->engine() == m_settings.engine
-        && m_synth->readsDialogue() == !m_settings.dialogue().isEmpty())
+        && m_synth->readsDialogue() == !m_settings.dialogue().isEmpty() && m_throughServer == throughServer())
         return;
     // What has been heard before comes from the cache; the rest from the
     // voice, and is kept as it arrives.
-    auto cached = std::make_unique<CachedSynthesizer>(Synthesizer::forVoice(m_settings), m_cache);
+    // What isn't kept goes to the server when its streaming is on, and to
+    // this computer's voice when the server can't answer.
+    std::unique_ptr<Synthesizer> voice = Synthesizer::forVoice(m_settings);
+    m_remoteSynth = nullptr;
+    m_throughServer = throughServer();
+    if (m_throughServer) {
+        auto remote = std::make_unique<RemoteSynthesizer>(std::move(voice), m_remote);
+        remote->setBook(bookKey());
+        m_remoteSynth = remote.get();
+        voice = std::move(remote);
+    }
+    auto cached = std::make_unique<CachedSynthesizer>(std::move(voice), m_cache);
     cached->setBook(bookKey());
     m_cached = cached.get();
     m_synth = std::move(cached);

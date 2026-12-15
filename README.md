@@ -241,6 +241,15 @@ made, into the same store the app keeps what it heard in, so they play at
 once and offline. It is used whenever the laptop's voice settings for that
 engine are its defaults; with others, the laptop's voice reads as before.
 
+For a book, or a part of one, the server hasn't reached yet, the Server
+dialog's "Read aloud through the server what isn't ready yet" asks it for
+the sentences about to be heard as you listen, ahead of any book it is
+pre-processing, and keeps what comes like anything else heard. Whatever the
+server can't say (it is away, its voice isn't set up, it stops answering)
+the laptop's own voice says, from the first sentence not yet heard, so the
+reading never waits on the server. It is off by default: worth turning on
+when the server is much faster than the laptop.
+
 The server listens on its own computer only unless started with `--lan`,
 and then answers only private addresses: your home network and a tailnet
 (Tailscale gives it HTTPS too). Nothing reaches it without pairing: the code
@@ -616,7 +625,10 @@ omareader skill install                  # agent skill for ~/.claude/skills
   reads each book with every engine into the same packs, whose new bytes the
   laptop fetches. `src/remoteserver.cpp` is the laptop's side: it sends
   books, follows each job by long-polling, and appends what arrives to a
-  copy of the server's pack beside its own.
+  copy of the server's pack beside its own. `src/remotesynthesizer.cpp`
+  reads aloud through the server sentence by sentence, long-polling for each
+  one's audio, and hands whatever is left to the local voice when the server
+  can't go on.
 - `src/dialogue.cpp` finds where characters speak, from quotation marks and
   dialogue dashes, and cuts sentences where speech starts and stops; the
   synthesizer reads those pieces in two voices of the same engine and joins

@@ -103,6 +103,14 @@ private:
     void runEngine(const QString &jobId, int engineIndex);
     void startRun();
 
+    // Listening now: a laptop asks for sentences it is about to play, which
+    // the server says at once, ahead of any book it is pre-processing.
+    void postSpeak(const HttpRequest &request, const std::shared_ptr<HttpResponder> &response);
+    void getSpeak(const QString &id, int after, const std::shared_ptr<HttpResponder> &response);
+    void endSpeak(const QString &id);
+    void answerSpeak(const QString &id, bool force);
+    void holdJobs();
+
     QString m_directory;
     QString m_id;
     std::unique_ptr<HttpServer> m_http;
@@ -138,4 +146,16 @@ private:
     QList<Synthesizer::Line> m_queue;
     SynthesisOptions m_options;
     QFutureWatcher<BookPtr> m_loading;
+
+    struct Speaking {
+        std::unique_ptr<CachedSynthesizer> synth;
+        QHash<int, QByteArray> keys; // line keys, by sentence id
+        QList<QJsonObject> items;   // what is ready, in the order it came
+        bool done = false;
+        bool ok = true;
+        QString error;
+        QDateTime touched;
+        QList<Waiter> waiters;
+    };
+    QHash<QString, std::shared_ptr<Speaking>> m_speaking;
 };

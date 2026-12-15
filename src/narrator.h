@@ -1,6 +1,8 @@
 #pragma once
 
 #include "audiocache.h"
+
+class RemoteServer;
 #include "audioplayer.h"
 #include "book.h"
 #include "kokoro.h"
@@ -212,6 +214,9 @@ public:
     // Where heard sentences are kept; shared with exports and the server's
     // downloads.
     void setAudioCache(AudioCache *cache);
+    // The paired server, which reads aloud what isn't kept yet when its
+    // streaming is on.
+    void setRemoteServer(RemoteServer *server);
     AudioCache *audioCache() const { return m_cache; }
     // For tests: counts listening time as the voice would, with no audio.
     void listenForTests(qint64 ms);
@@ -302,6 +307,11 @@ private:
     std::unique_ptr<Synthesizer> m_synth;
     // The narration's synthesizer as the cache wraps it.
     CachedSynthesizer *m_cached = nullptr;
+    RemoteServer *m_remote = nullptr;
+    class RemoteSynthesizer *m_remoteSynth = nullptr;
+    // Whether the synthesizer made reads through the server.
+    bool m_throughServer = false;
+    bool throughServer() const;
     AudioCache m_ownCache;
     AudioCache *m_cache = &m_ownCache;
     AudioPlayer m_player;

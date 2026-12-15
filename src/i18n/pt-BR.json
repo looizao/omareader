@@ -581,5 +581,7 @@
   "Server": "Servidor",
   "Pre-processing server: %1": "Servidor de pré-processamento: %1",
   "Pair a computer of yours that reads books aloud ahead of time": "Parear um computador seu que lê os livros em voz alta com antecedência",
-  "In the library: pre-process the selected book on your server": "Na biblioteca: pré-processar o livro selecionado no seu servidor"
+  "In the library: pre-process the selected book on your server": "Na biblioteca: pré-processar o livro selecionado no seu servidor",
+  "Read aloud through the server what isn't ready yet": "Ler em voz alta pelo servidor o que ainda não está pronto",
+  "The voice couldn't start.": "A voz não conseguiu começar."
 }

@@ -408,6 +408,20 @@ void PreprocessServer::handle(const HttpRequest &request, const std::shared_ptr<
             response->send(405, error("method"));
         return;
     }
+    if (path == QStringList{"speak"} && method == "POST") {
+        postSpeak(request, response);
+        return;
+    }
+    if (path.value(0) == "speak" && path.size() == 2 && plainName(path.at(1), 64)) {
+        if (method == "GET")
+            getSpeak(path.at(1), request.query.queryItemValue("after").toInt(), response);
+        else if (method == "DELETE") {
+            endSpeak(path.at(1));
+            response->send(200, json({{"ended", path.at(1)}}));
+        } else
+            response->send(405, error("method"));
+        return;
+    }
     if (path.value(0) == "audio" && path.size() == 3 && method == "GET" && plainName(path.at(1)) && plainName(path.at(2))) {
         const qint64 from = request.query.queryItemValue("from").toLongLong();
         const QString pack = m_cache.packPath(path.at(1), path.at(2));
@@ -541,6 +555,12 @@ void PreprocessServer::answerWaiters(const QString &id) {
 
 void PreprocessServer::expireWaiters() {
     const QDateTime now = QDateTime::currentDateTimeUtc();
+    // Streams nobody asked after for a minute were abandoned.
+    for (const QString &id : m_speaking.keys()) {
+        answerSpeak(id, false);
+        if (m_speaking.contains(id) && m_speaking.value(id)->touched.secsTo(now) > 60)
+            endSpeak(id);
+    }
     const QStringList ids = m_waiters.keys();
     for (const QString &id : ids) {
         answerWaiters(id);
@@ -694,6 +714,147 @@ void PreprocessServer::startRun() {
     const QList<Synthesizer::Line> run = m_queue.mid(0, m_runLength);
     m_queue.remove(0, run.size());
     m_synth->start(m_options, run);
+    holdJobs();
+}
+
+void PreprocessServer::postSpeak(const HttpRequest &request, const std::shared_ptr<HttpResponder> &response) {
+    const QJsonObject body = QJsonDocument::fromJson(request.body).object();
+    const QJsonObject voiceMap = body.value("voice").toObject();
+    const QString engine = voiceMap.value("engine").toString();
+    if (!Engine::isKnown(engine)) {
+        response->send(400, error("engine"));
+        return;
+    }
+    // The laptop's voice, as it set it; the volume is its own to apply.
+    VoiceSettings voice = VoiceSettings::recommended(engine);
+    voice.voice = voiceMap.value("voice").toString(voice.voice);
+    voice.language = voiceMap.value("language").toString(voice.language);
+    voice.speed = VoiceSettings::clampSpeed(voiceMap.value("speed").toDouble(1.0));
+    voice.dialogueVoice = voiceMap.value("dialogueVoice").toString();
+    const QJsonObject tuning = voiceMap.value("tuning").toObject();
+    for (auto it = tuning.constBegin(); it != tuning.constEnd(); ++it)
+        voice.set(it.key(), it.value().toVariant());
+    voice.set("volume", 100);
+    SynthesisOptions options = Synthesis::optionsFor(voice);
+    if (engine == Engine::Kokoro && !m_kokoBinary.isEmpty())
+        options.kokoro = KokoroSetup::find(m_kokoBinary, m_modelDirectory);
+    options.kokoroLanguage = body.value("kokoroLanguage").toString();
+    const QString problem = Synthesizer::problem(options);
+    if (!problem.isEmpty()) {
+        response->send(409, error(problem));
+        return;
+    }
+    QList<Synthesizer::Line> lines;
+    for (const QJsonValue &v : body.value("lines").toArray()) {
+        const QJsonObject o = v.toObject();
+        Synthesizer::Line line{o.value("id").toInt(), o.value("text").toString()};
+        for (const QJsonValue &p : o.value("pieces").toArray())
+            line.pieces.append({p.toObject().value("text").toString(), p.toObject().value("dialogue").toBool()});
+        if (!line.text.isEmpty())
+            lines.append(line);
+    }
+    if (lines.isEmpty() || lines.size() > 500) {
+        response->send(400, error("lines"));
+        return;
+    }
+    const QString book = plainName(body.value("book").toString()) ? body.value("book").toString() : QString("live");
+    const QString id = QString::fromLatin1(randomBytes(12).toHex());
+    auto speaking = std::make_shared<Speaking>();
+    speaking->touched = QDateTime::currentDateTimeUtc();
+    for (const Synthesizer::Line &line : std::as_const(lines))
+        speaking->keys.insert(line.id, AudioCache::lineKey(line));
+    speaking->synth = std::make_unique<CachedSynthesizer>(Synthesizer::forVoice(voice), &m_cache);
+    speaking->synth->setBook(book);
+    const double speed = voice.speed;
+    CachedSynthesizer *synth = speaking->synth.get();
+    connect(synth, &Synthesizer::sentenceReady, this, [this, id, speed](int sentence, const SpokenSentence &spoken) {
+        const auto it = m_speaking.constFind(id);
+        if (it == m_speaking.constEnd())
+            return;
+        const QByteArray record = AudioCache::encode((*it)->keys.value(sentence), spoken, speed);
+        (*it)->items.append(QJsonObject{{"id", sentence}, {"record", QString::fromLatin1(record.toBase64())}});
+        answerSpeak(id, false);
+    });
+    connect(synth, &Synthesizer::sentenceFailed, this, [this, id](int sentence, const QString &message) {
+        const auto it = m_speaking.constFind(id);
+        if (it == m_speaking.constEnd())
+            return;
+        (*it)->items.append(QJsonObject{{"id", sentence}, {"failed", message}});
+        answerSpeak(id, false);
+    });
+    connect(synth, &Synthesizer::finished, this, [this, id](bool ok, const QString &message) {
+        const auto it = m_speaking.constFind(id);
+        if (it == m_speaking.constEnd())
+            return;
+        (*it)->done = true;
+        (*it)->ok = ok;
+        (*it)->error = message;
+        answerSpeak(id, true);
+        holdJobs();
+    });
+    m_speaking.insert(id, speaking);
+    holdJobs();
+    if (!synth->start(options, lines)) {
+        m_speaking.remove(id);
+        holdJobs();
+        response->send(500, error("the voice couldn't start"));
+        return;
+    }
+    response->send(201, json({{"stream", id}}));
+}
+
+void PreprocessServer::getSpeak(const QString &id, int after, const std::shared_ptr<HttpResponder> &response) {
+    const auto it = m_speaking.constFind(id);
+    if (it == m_speaking.constEnd()) {
+        response->send(404, error("no such stream"));
+        return;
+    }
+    (*it)->touched = QDateTime::currentDateTimeUtc();
+    (*it)->waiters.append({after, response, QDateTime::currentDateTimeUtc().addSecs(LongPollSeconds)});
+    answerSpeak(id, false);
+}
+
+void PreprocessServer::answerSpeak(const QString &id, bool force) {
+    const auto it = m_speaking.constFind(id);
+    if (it == m_speaking.constEnd())
+        return;
+    Speaking &s = **it;
+    const QDateTime now = QDateTime::currentDateTimeUtc();
+    for (qsizetype i = s.waiters.size() - 1; i >= 0; --i) {
+        const Waiter &w = s.waiters.at(i);
+        const bool fresh = s.items.size() > w.after;
+        if (!fresh && !s.done && !force && w.deadline > now && w.responder->alive())
+            continue;
+        QJsonArray items;
+        for (qsizetype n = qMax(0, w.after); n < s.items.size(); ++n)
+            items.append(s.items.at(n));
+        w.responder->send(200, json({{"items", items},
+                                     {"next", int(s.items.size())},
+                                     {"done", s.done},
+                                     {"ok", s.ok},
+                                     {"error", s.error}}));
+        s.waiters.removeAt(i);
+    }
+}
+
+void PreprocessServer::endSpeak(const QString &id) {
+    const auto it = m_speaking.find(id);
+    if (it == m_speaking.end())
+        return;
+    (*it)->synth->stop();
+    for (const Waiter &w : std::as_const((*it)->waiters))
+        w.responder->send(404, error("ended"));
+    m_speaking.erase(it);
+    holdJobs();
+}
+
+void PreprocessServer::holdJobs() {
+    // Someone listening comes first: books being pre-processed wait.
+    bool listening = false;
+    for (const auto &s : std::as_const(m_speaking))
+        listening = listening || !s->done;
+    if (m_synth)
+        m_synth->setHeld(listening);
 }
 
 // Compiled as part of this file, not on its own; see omareader.pro.

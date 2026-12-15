@@ -1,6 +1,6 @@
 # Plan: OPDS libraries, Kavita progress, and a pre-processing server
 
-Status: being built, one phase per release. Research behind it:
+Status: built, all five phases released (v0.20.0 to v0.24.0). Research behind it:
 [alternatives.md](../research/alternatives.md) for other readers, and notes on
 T3 Code's server (`pingdotgg/t3code` at `6f457bc`) and Kavita's API
 (`Kareadita/Kavita` at `85721e1`) summarised below.
@@ -166,7 +166,7 @@ Useful on its own, with no server: anything heard once replays instantly.
 The narrator asks, in order: the cache on the laptop, then local synthesis as
 today. A server that isn't reachable just means the second.
 
-## Phase 5 (optional): listen now from the server
+## Phase 5: listen now from the server
 
 For a part not processed yet, stream from the server the way T3's read-aloud
 does (`packages/contracts/src/readAloud.ts`): one request returns a

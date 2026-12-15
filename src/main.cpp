@@ -83,6 +83,7 @@ int main(int argc, char *argv[]) {
     ProgressSync progressSync(&catalogs);
     reader.setProgressSync(&progressSync);
     RemoteServer server(narrator.audioCache());
+    narrator.setRemoteServer(&server);
     // A book opened is a book started: its audio from the server is kept.
     QObject::connect(&reader, &Reader::bookChanged, &server, [&] { server.bookOpened(reader.book()); });
     WordLookup lookup;
