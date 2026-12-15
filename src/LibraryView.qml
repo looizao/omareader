@@ -166,7 +166,7 @@ FocusScope {
 
         RowLayout {
             Layout.fillWidth: true
-            spacing: 16
+            spacing: 12
             Label {
                 text: "omareader"
                 font.family: "serif"
@@ -175,13 +175,19 @@ FocusScope {
             }
             Rectangle { width: 8; height: 8; radius: 4; color: theme.accent; Layout.alignment: Qt.AlignBaseline }
             Item { Layout.fillWidth: true }
-            Button {
+            // An icon, as in the reader, so the header still fits a narrow
+            // window with every button in it.
+            ToolButton {
                 objectName: "libraryStatsButton"
-                flat: true
-                text: qsTr("Statistics")
                 onClicked: root.statsRequested()
                 ToolTip.visible: hovered
                 ToolTip.text: qsTr("Reading statistics (I)")
+                StatsIcon {
+                    anchors.centerIn: parent
+                    width: 14
+                    height: 14
+                    color: Colors.text
+                }
             }
             Button {
                 objectName: "catalogsButton"
