@@ -5749,12 +5749,18 @@ private slots:
     }
 
     void serverPercentShowsTenthsWhileSmall() {
+        const QLocale before;
+        QLocale::setDefault(QLocale::c());
+        auto restore = qScopeGuard([&] { QLocale::setDefault(before); });
         QCOMPARE(RemoteServer::percentText(0, 0), QString("0%"));
         QCOMPARE(RemoteServer::percentText(0, 10352), QString("0%"));
         QCOMPARE(RemoteServer::percentText(84, 10352), QString("0.8%"));
         QCOMPARE(RemoteServer::percentText(999, 10000), QString("9.9%"));
         QCOMPARE(RemoteServer::percentText(3700, 10000), QString("37%"));
         QCOMPARE(RemoteServer::percentText(10, 10), QString("100%"));
+        // Written the way the reader's language writes numbers.
+        QLocale::setDefault(QLocale("pt_BR"));
+        QCOMPARE(RemoteServer::percentText(84, 10352), QString("0,8%"));
     }
 
     void serverDialogPairsAndTheLibraryShowsProgress() {
