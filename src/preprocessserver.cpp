@@ -442,7 +442,9 @@ QString PreprocessServer::bookPath(const QString &fingerprint, const QString &fo
 void PreprocessServer::putBook(const HttpRequest &request, const std::shared_ptr<HttpResponder> &response) {
     const QString fingerprint = request.path.at(1);
     const QString format = request.query.queryItemValue("format").toLower();
-    const QStringList formats = BookLoader::nativeExtensions() + BookLoader::convertedExtensions();
+    // Pasted text and web pages are kept as JSON, which the loader reads
+    // only when it is marked as omareader's own.
+    const QStringList formats = BookLoader::nativeExtensions() + BookLoader::convertedExtensions() + QStringList{"json"};
     if (!formats.contains(format) || !plainName(format, 8)) {
         response->send(400, error("format"));
         return;
@@ -485,6 +487,18 @@ void PreprocessServer::postJob(const HttpRequest &request, const std::shared_ptr
     if (!plainName(job.book) || !QFileInfo::exists(bookPath(job.book, job.format))) {
         response->send(409, error("send the book first"));
         return;
+    }
+    // A book already on its way is not read twice: a reader that asks
+    // again gets the job that is making it, and follows that.
+    for (const QString &other : std::as_const(m_order)) {
+        const Job &existing = m_jobs.value(other);
+        if (existing.book != job.book)
+            continue;
+        for (const EngineState &e : existing.engines)
+            if (e.state == "queued" || e.state == "running") {
+                response->send(200, json(jobJson(existing)));
+                return;
+            }
     }
     QStringList engines;
     for (const QJsonValue &v : body.value("engines").toArray())

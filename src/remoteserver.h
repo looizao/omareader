@@ -69,6 +69,8 @@ public:
     // "working", "done", "failed", "offline"), text (one line to show),
     // engines: [{engine, name, percent, state}]}.
     Q_INVOKABLE QVariantMap progress(const QString &path) const;
+    // "0.8%" or "37%": tenths below ten, so a long book shows it moves.
+    static QString percentText(int done, int total);
     // The reader opened a book: a book started is one whose audio is kept.
     void bookOpened(BookPtr book);
     // The device name sent when pairing.

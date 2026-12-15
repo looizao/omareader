@@ -512,12 +512,25 @@ FocusScope {
                     ToolTip.visible: hovered && enabled
                     ToolTip.text: !server.paired ? qsTr("Pre-process books on a server of yours")
                                   : serverButton.progress.state === "none" ? qsTr("Pre-process this book on %1").arg(server.name)
+                                  : serverButton.working ? qsTr("On %1: %2.").arg(server.name).arg(serverButton.progress.text)
                                   : qsTr("On %1: %2. Press to send it again.").arg(server.name).arg(serverButton.progress.text)
+                    // At work, the button shows how far the server has got,
+                    // as the export button does.
                     ServerIcon {
                         anchors.centerIn: parent
+                        visible: !serverButton.working
                         width: 15
                         height: 14
-                        color: serverButton.working ? theme.accent : Colors.text
+                        color: Colors.text
+                    }
+                    Label {
+                        objectName: "serverButtonPercent"
+                        anchors.centerIn: parent
+                        visible: serverButton.working
+                        text: serverButton.progress.percent || ""
+                        textFormat: Text.PlainText
+                        color: theme.accent
+                        font.pixelSize: 12
                     }
                 }
                 ToolButton {

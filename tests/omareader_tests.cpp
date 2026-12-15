@@ -5503,6 +5503,86 @@ private slots:
         QSettings().remove("server");
     }
 
+    void preprocessServerTakesWebPagesAndMakesEachBookOnce() {
+        QSettings().remove("server");
+        QSettings().remove("voice");
+        QTemporaryDir dir;
+        // A voice that takes a while, so the book is still being made
+        // while the reader asks again.
+        const QString slow = dir.filePath("slow-koko");
+        write(slow, "#!/bin/sh\nsleep 0.4\nexec '" + fakeKoko(dir).binary.toUtf8() + "' \"$@\"\n");
+        QFile::setPermissions(slow, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+        PreprocessServer host(dir.filePath("server"));
+        host.setOverrides(slow, dir.path());
+        host.setRunLength(1);
+        QVERIFY(host.start(0, false));
+        AppWindow app(dir.path());
+        app.server.setEngines({"kokoro"});
+        QVERIFY(app.show());
+        app.server.pair("127.0.0.1:" + QString::number(host.port()), host.newPairingCode());
+        QTRY_VERIFY(app.server.paired());
+
+        // A web page is kept as JSON, and the server reads it like any book.
+        const QString path = dir.filePath("page.json");
+        write(path, BookLoader::pastedText("A page", "One sentence here. Two sentences here.\n\nThree. Four. Five. Six.",
+                                          QDateTime::currentDateTimeUtc(), "https://example.com/a-page"));
+        app.reader.open(path);
+        QTRY_VERIFY(app.reader.hasBook());
+        QTRY_COMPARE(app.items("serverButton").size(), 1);
+        QQuickItem *button = app.items("serverButton").first();
+        const QPoint centre = button->mapToScene(QPointF(button->width() / 2, button->height() / 2)).toPoint();
+        QTest::mouseClick(app.window, Qt::LeftButton, {}, centre);
+        QTest::mouseClick(app.window, Qt::LeftButton, {}, centre);
+        QTRY_COMPARE(app.server.progress(path).value("state").toString(), QString("working"));
+        QCOMPARE(app.server.error(), QString());
+
+        // Pressed again while the server is at it, nothing more is queued.
+        QTest::mouseClick(app.window, Qt::LeftButton, {}, centre);
+        QCOMPARE(app.server.progress(path).value("state").toString(), QString("working"));
+        const QDir jobs(dir.filePath("server/jobs"), "*.json");
+        QCOMPARE(jobs.entryList().size(), 1);
+        // Another reader asking for the same book gets the same job back.
+        const QString token = app.tokens.read("server:" + host.id());
+        QFile book(path);
+        QVERIFY(book.open(QIODevice::ReadOnly));
+        const QString fingerprint = QString::fromLatin1(
+            QCryptographicHash::hash(book.readAll(), QCryptographicHash::Sha256).toHex().left(32));
+        QNetworkAccessManager network;
+        QNetworkRequest r(QUrl("http://127.0.0.1:" + QString::number(host.port()) + "/jobs"));
+        r.setRawHeader("Authorization", "Bearer " + token.toLatin1());
+        r.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
+        QNetworkReply *reply = network.post(r, QJsonDocument(QJsonObject{{"id", "another"}, {"book", fingerprint}, {"format", "json"}}).toJson());
+        QSignalSpy answered(reply, &QNetworkReply::finished);
+        QVERIFY(answered.wait(5000));
+        QCOMPARE(reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt(), 200);
+        QCOMPARE(QJsonDocument::fromJson(reply->readAll()).object().value("id").toString(), QFileInfo(jobs.entryList().first()).baseName());
+        reply->deleteLater();
+        QCOMPARE(QDir(dir.filePath("server/jobs"), "*.json").entryList().size(), 1);
+
+        // At work, the button shows how far it has got, in the accent.
+        QTRY_VERIFY(app.server.progress(path).value("percent").toString().endsWith("%"));
+        QQuickItem *percent = app.items("serverButtonPercent").first();
+        QTRY_VERIFY(percent->isVisible());
+        const QImage shot = app.grab("reader-server-percent");
+        QVERIFY(brightPixels(shot, app.area(shot, button), 90) > 10);
+
+        QTRY_COMPARE_WITH_TIMEOUT(app.server.progress(path).value("state").toString(), QString("done"), 30000);
+        QVERIFY(app.server.progress(path).value("text").toString().contains("Kokoro 100%"));
+        QTRY_VERIFY(!percent->isVisible());
+        app.server.unpair();
+        QSettings().remove("server");
+        QSettings().remove("voice");
+    }
+
+    void serverPercentShowsTenthsWhileSmall() {
+        QCOMPARE(RemoteServer::percentText(0, 0), QString("0%"));
+        QCOMPARE(RemoteServer::percentText(0, 10352), QString("0%"));
+        QCOMPARE(RemoteServer::percentText(84, 10352), QString("0.8%"));
+        QCOMPARE(RemoteServer::percentText(999, 10000), QString("9.9%"));
+        QCOMPARE(RemoteServer::percentText(3700, 10000), QString("37%"));
+        QCOMPARE(RemoteServer::percentText(10, 10), QString("100%"));
+    }
+
     void serverDialogPairsAndTheLibraryShowsProgress() {
         QSettings().remove("server");
         QSettings().remove("voice");

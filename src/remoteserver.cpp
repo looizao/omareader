@@ -293,9 +293,20 @@ void RemoteServer::preprocess(const QString &path, int fromSentence) {
         setError(tr("The book's file isn't there any more."));
         return;
     }
+    // Asked again while the server is still at it, it only keeps following
+    // that job: another would wait behind it and show nothing done.
+    if (m_books.contains(path)) {
+        const QString state = m_books.value(path).state;
+        if (state == "sending")
+            return;
+        if (state == "working") {
+            poll(path);
+            return;
+        }
+    }
     Tracked t = m_books.value(path);
-    // A new job each time it is asked for, so a book changed since is read
-    // again; what is kept already isn't made twice.
+    // Otherwise a new job each time it is asked for, so a book changed since
+    // is read again; what is kept already isn't made twice.
     t.path = path;
     t.format = QFileInfo(path).suffix().toLower();
     t.job = QUuid::createUuid().toString(QUuid::Id128);
@@ -390,6 +401,9 @@ void RemoteServer::createJob(const QString &path) {
         Tracked &t = m_books[path];
         t.status = QJsonDocument::fromJson(reply->readAll()).object();
         t.seq = t.status.value("seq").toInt();
+        // The server may answer with the job already making the book.
+        if (!t.status.value("id").toString().isEmpty())
+            t.job = t.status.value("id").toString();
         t.state = "working";
         save();
         ++m_revision;
@@ -526,10 +540,13 @@ QVariantMap RemoteServer::progress(const QString &path) const {
         return {{"state", "none"}, {"text", QString()}, {"engines", QVariantList()}};
     QVariantList engines;
     QStringList parts;
+    // What the button shows: how far the engine at work has got.
+    QString shown;
     for (const QJsonValue &v : it->status.value("engines").toArray()) {
         const QJsonObject e = v.toObject();
         const int total = e.value("total").toInt();
-        const int percent = total > 0 ? int(100.0 * e.value("done").toInt() / total) : 0;
+        const int done = e.value("done").toInt();
+        const int percent = total > 0 ? int(100.0 * done / total) : 0;
         const QString name = Engine::displayName(e.value("engine").toString());
         const QString state = e.value("state").toString();
         engines.append(QVariantMap{{"engine", e.value("engine").toString()}, {"name", name}, {"percent", percent},
@@ -539,7 +556,9 @@ QVariantMap RemoteServer::progress(const QString &path) const {
         else if (state == "queued")
             parts << tr("%1 waiting").arg(name);
         else
-            parts << tr("%1 %2%").arg(name).arg(percent);
+            parts << tr("%1 %2").arg(name, percentText(done, total));
+        if (state == "running" && shown.isEmpty())
+            shown = percentText(done, total);
     }
     QString text;
     if (it->state == "sending")
@@ -548,7 +567,17 @@ QVariantMap RemoteServer::progress(const QString &path) const {
         text = tr("Server unreachable");
     else
         text = parts.join(" · ");
-    return {{"state", it->state}, {"text", text}, {"engines", engines}};
+    if (shown.isEmpty() && (it->state == "working" || it->state == "sending"))
+        shown = percentText(0, 0);
+    return {{"state", it->state}, {"text", text}, {"engines", engines}, {"percent", shown}};
+}
+
+QString RemoteServer::percentText(int done, int total) {
+    const double percent = total > 0 ? 100.0 * qBound(0, done, total) / total : 0.0;
+    // A long book moves slowly at first: a tenth of a percent shows it has.
+    if (percent > 0 && percent < 10)
+        return tr("%1%").arg(QLocale().toString(std::floor(percent * 10) / 10, 'f', 1));
+    return tr("%1%").arg(int(percent));
 }
 
 // Compiled as part of this file, not on its own; see omareader.pro.
