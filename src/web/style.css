@@ -1,0 +1,34 @@
+/* The window's own colours (Colors.qml), with the theme's accent, whose
+   variables the server puts in front of this file. */
+* { box-sizing: border-box; }
+button, input, textarea, a.primary, .excerpt, .error { border-radius: var(--radius); }
+[hidden] { display: none !important; }
+html { background: #0e0e10; color: #e4e4e7; font: 16px/1.5 system-ui, sans-serif; }
+body { margin: 0; }
+main { max-width: 40rem; margin: 0 auto; padding: 1.25rem; }
+h1 { font-size: 1.25rem; line-height: 1.3; margin: 0 0 .75rem; overflow-wrap: anywhere; }
+a { color: var(--accent); }
+ol { padding-left: 1.25rem; }
+.brand { color: var(--accent); font-weight: 600; margin: 0 0 1rem; }
+.muted { color: #8b8b94; font-size: .875rem; }
+.error { border: 1px solid #e06c75; color: #f0a0a6; padding: .5rem .75rem; overflow-wrap: anywhere; }
+.site { font-weight: 600; font-size: 1.125rem; overflow-wrap: anywhere; }
+.excerpt { background: #16161a; border-left: 2px solid #2a2a30; color: #d6d6da; padding: .5rem .75rem;
+  max-height: 9rem; overflow: auto; overflow-wrap: anywhere; }
+.row { display: flex; gap: .5rem; }
+.drag { margin: 1.5rem 0 .5rem; }
+button, input, textarea { font: inherit; color: #e4e4e7; background: #1f1f24; border: 1px solid #2a2a30;
+  padding: .4rem .8rem; }
+input, textarea { width: 100%; min-width: 0; }
+textarea { resize: vertical; }
+button { cursor: pointer; white-space: nowrap; }
+button:disabled { opacity: .5; cursor: default; }
+.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-text); font-weight: 600; }
+a.primary { display: inline-block; padding: .6rem 1.1rem; text-decoration: none; cursor: grab; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.player #reader > .row { position: sticky; top: 0; background: #0e0e10; padding: .5rem 0; margin: 0; }
+#text { color: #d6d6da; }
+#text p { overflow-wrap: anywhere; cursor: pointer; }
+#text p.heading { font-weight: 600; color: #e4e4e7; }
+::highlight(omareader-sentence) { background-color: #2a2a30; }
+::highlight(omareader-word) { background-color: var(--accent); color: var(--accent-text); }

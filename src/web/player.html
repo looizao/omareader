@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="{{lang}}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>omareader · {{title}}</title>
+<link rel="stylesheet" href="/style.css">
+<script src="/player.js" defer></script>
+</head>
+<body data-token="{{token}}" data-accent="{{accent}}" data-accent-text="{{accentText}}" data-strings="{{strings}}">
+<main class="player">
+  <p class="brand">omareader</p>
+  <p id="error" class="error" role="alert" hidden></p>
+
+  <section id="waiting" hidden><p class="muted">{{waiting}}</p></section>
+
+  <section id="confirm" hidden>
+    <p>{{asks}}</p>
+    <p id="site" class="site"></p>
+    <p id="excerpt" class="excerpt"></p>
+    <p class="row"><button id="read" class="primary" disabled>{{read}}</button><button id="cancel">{{cancel}}</button></p>
+    <p class="muted">{{asksNote}}</p>
+  </section>
+
+  <section id="paste" hidden>
+    <h1>{{pasteTitle}}</h1>
+    <p class="muted">{{pasteNote}}</p>
+    <textarea id="pasted" aria-label="{{pasteLabel}}" rows="12"></textarea>
+    <p class="row"><button id="readPasted" class="primary">{{read}}</button></p>
+  </section>
+
+  <section id="reader" hidden>
+    <h1 id="title"></h1>
+    <p class="row">
+      <button id="previous" title="{{previous}}" aria-label="{{previous}}">‹</button>
+      <button id="toggle" class="primary">{{play}}</button>
+      <button id="next" title="{{next}}" aria-label="{{next}}">›</button>
+      <button id="stop">{{stop}}</button>
+    </p>
+    <p id="status" class="muted" role="status"></p>
+    <p id="cut" class="muted" hidden></p>
+    <article id="text"></article>
+  </section>
+</main>
+</body>
+</html>

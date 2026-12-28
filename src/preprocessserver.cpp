@@ -4,6 +4,7 @@
 #include "bookloader.h"
 #include "kokoro.h"
 #include "pronunciation.h"
+#include "secrets.h"
 #include "voicesettings.h"
 
 #include <QCoreApplication>
@@ -24,6 +25,9 @@
 
 namespace {
 
+using Secrets::randomBytes;
+using Secrets::sameBytes;
+
 constexpr int Protocol = 1;
 constexpr qint64 MaxBook = 512ll * 1024 * 1024;
 constexpr int PairingMinutes = 5;
@@ -38,12 +42,6 @@ bool plainName(const QString &text, int max = 128) {
     return !text.isEmpty() && text.size() <= max && plain.match(text).hasMatch();
 }
 
-QByteArray randomBytes(int count) {
-    QByteArray out(count, '\0');
-    QRandomGenerator::system()->fillRange(reinterpret_cast<quint32 *>(out.data()), count / 4);
-    return out;
-}
-
 // Twelve characters people can read out without mistaking one for another.
 QString pairingCode() {
     static const char alphabet[] = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
@@ -56,17 +54,6 @@ QString pairingCode() {
 QString normalisedCode(const QString &code) { return code.toUpper().remove('-').remove(' '); }
 
 QByteArray hashOf(const QByteArray &token) { return QCryptographicHash::hash(token, QCryptographicHash::Sha256); }
-
-// Compares without stopping at the first difference, so how long it takes
-// says nothing about how much of a token was right.
-bool sameBytes(const QByteArray &a, const QByteArray &b) {
-    if (a.size() != b.size())
-        return false;
-    unsigned char diff = 0;
-    for (qsizetype i = 0; i < a.size(); ++i)
-        diff |= static_cast<unsigned char>(a.at(i) ^ b.at(i));
-    return diff == 0;
-}
 
 void writePrivate(const QString &path, const QByteArray &data) {
     QDir().mkpath(QFileInfo(path).absolutePath());

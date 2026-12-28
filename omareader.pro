@@ -48,6 +48,7 @@ HEADERS += \
     src/remoteserver.h \
     src/remotesynthesizer.h \
     src/rsvp.h \
+    src/secrets.h \
     src/speech.h \
     src/stats.h \
     src/synthesizer.h \
@@ -56,7 +57,8 @@ HEADERS += \
     src/tokenstore.h \
     src/translator.h \
     src/voicesettings.h \
-    src/webimport.h
+    src/webimport.h \
+    src/webreader.h
 
 SOURCES += \
     src/main.cpp \
@@ -96,7 +98,8 @@ SOURCES += \
     src/tokenstore.cpp \
     src/translator.cpp \
     src/voicesettings.cpp \
-    src/webimport.cpp
+    src/webimport.cpp \
+    src/webreader.cpp
 
 # Each source file ends by including its header's moc output
 # (#include "moc_reader.cpp"), which qmake then leaves out of the build as a

@@ -4,12 +4,15 @@
 #pragma GCC optimize("O0")
 
 #include <QDir>
+#include <QDirIterator>
 #include <QElapsedTimer>
 #include <QMutex>
 #include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QJSEngine>
+#include <QNetworkInterface>
 #include <QLockFile>
 #include <QClipboard>
 #include <QGuiApplication>
@@ -77,6 +80,7 @@
 #include "translator.h"
 #include "voicesettings.h"
 #include "webimport.h"
+#include "webreader.h"
 
 // The real window (qrc:/Main.qml) with everything main() gives it, drawn
 // offscreen, so tests can check what is actually on screen. Set
@@ -215,6 +219,67 @@ public:
 private:
     bool m_running = false;
     bool m_held = false;
+};
+
+// One request written out by hand, so a test can send the headers a browser
+// or a hostile page would, and the answer to it.
+struct RawAnswer {
+    int status = 0;
+    QByteArray head; // in lower case
+    QByteArray body;
+    QJsonObject json() const { return QJsonDocument::fromJson(body).object(); }
+};
+static RawAnswer askRaw(quint16 port, const QByteArray &method, const QByteArray &path,
+                        const QList<QPair<QByteArray, QByteArray>> &headers = {}, const QByteArray &body = {}) {
+    QTcpSocket socket;
+    socket.connectToHost(QHostAddress::LocalHost, port);
+    if (!socket.waitForConnected(3000))
+        return {};
+    QByteArray request = method + " " + path + " HTTP/1.1\r\n";
+    bool host = false;
+    for (const auto &[name, value] : headers) {
+        host = host || name == "Host";
+        request += name + ": " + value + "\r\n";
+    }
+    if (!host)
+        request += "Host: 127.0.0.1:" + QByteArray::number(port) + "\r\n";
+    request += "Content-Length: " + QByteArray::number(body.size()) + "\r\n\r\n";
+    socket.write(request + body);
+    // The server answers from this same thread's event loop.
+    QByteArray all;
+    QObject::connect(&socket, &QTcpSocket::readyRead, &socket, [&] { all += socket.readAll(); });
+    if (!QTest::qWaitFor([&] { return socket.state() == QAbstractSocket::UnconnectedState; }, 15000))
+        return {};
+    all += socket.readAll();
+    const qsizetype end = all.indexOf("\r\n\r\n");
+    return {all.mid(9, 3).toInt(), all.left(end).toLower(), all.mid(end + 4)};
+}
+
+// What a player window sends the web reader: its page, for the token in it,
+// then requests as the browser makes them for that page's script.
+class FakePlayer {
+public:
+    explicit FakePlayer(quint16 port) : m_port(port) {
+        static const QRegularExpression token("data-token=\"([^\"]+)\"");
+        m_token = token.match(QString::fromUtf8(askRaw(port, "GET", "/player").body)).captured(1).toLatin1();
+    }
+    QByteArray token() const { return m_token; }
+    RawAnswer ask(const QByteArray &method, const QByteArray &path, const QJsonObject &body = {}) const {
+        QList<QPair<QByteArray, QByteArray>> headers{{"Authorization", "Bearer " + m_token}, {"Sec-Fetch-Site", "same-origin"}};
+        if (method != "GET")
+            headers.append({"Origin", "http://127.0.0.1:" + QByteArray::number(m_port)});
+        return askRaw(m_port, method, path, headers, body.isEmpty() ? QByteArray() : QJsonDocument(body).toJson());
+    }
+    static QJsonObject text(const QStringList &paragraphs, const QString &language = "en") {
+        QJsonArray list;
+        for (const QString &p : paragraphs)
+            list.append(QJsonObject{{"text", p}, {"level", 0}});
+        return {{"title", "A page"}, {"language", language}, {"paragraphs", list}};
+    }
+
+private:
+    quint16 m_port;
+    QByteArray m_token;
 };
 
 // Where the light marks inside a round control sit: the bounding box of the
@@ -5746,6 +5811,405 @@ private slots:
         app.server.unpair();
         QSettings().remove("server");
         QSettings().remove("voice");
+    }
+
+    // Web pages read aloud in the browser: `omareader serve --web`.
+
+    void webReaderAnswersThisComputerOnly() {
+        WebReader web;
+        QVERIFY(web.start(0));
+        const quint16 port = web.port();
+        QCOMPARE(web.origin(), "http://127.0.0.1:" + QString::number(port));
+
+        // Nothing listens on any other address of this computer.
+        QList<QHostAddress> others{QHostAddress("127.0.0.2"), QHostAddress(QHostAddress::LocalHostIPv6)};
+        for (const QHostAddress &a : QNetworkInterface::allAddresses())
+            if (!a.isLoopback())
+                others.append(a);
+        for (const QHostAddress &address : std::as_const(others)) {
+            QTcpSocket socket;
+            socket.connectToHost(address, port);
+            QVERIFY2(!socket.waitForConnected(300), qPrintable(address.toString()));
+        }
+
+        // A site's own name pointed at this computer isn't omareader.
+        const QByteArray at = ":" + QByteArray::number(port);
+        for (const QByteArray &host : {"evil.example" + at, "localhost" + at, QByteArray("127.0.0.1"), "127.0.0.1.evil.example" + at,
+                                       QByteArray()})
+            for (const QByteArray path : {"/", "/player", "/player.js", "/sessions"}) {
+                const RawAnswer answer = askRaw(port, "GET", path, {{"Host", host}});
+                QVERIFY2(answer.status == 403, host + path);
+                QVERIFY(!answer.body.contains("data-token"));
+            }
+
+        // Its pages can't be put inside another, run nothing of anyone
+        // else's, and are readable by no other site.
+        for (const QByteArray path : {"/", "/player", "/player.js", "/install.js", "/style.css", "/nothing"}) {
+            const RawAnswer answer = askRaw(port, "GET", path, {{"Origin", "https://evil.example"}});
+            QCOMPARE(answer.status, path == "/nothing" ? 404 : 200);
+            QVERIFY(answer.head.contains("frame-ancestors 'none'"));
+            QVERIFY(answer.head.contains("default-src 'none'; script-src 'self'"));
+            QVERIFY(answer.head.contains("x-frame-options: deny"));
+            QVERIFY(answer.head.contains("cross-origin-resource-policy: same-origin"));
+            QVERIFY(!answer.head.contains("access-control-"));
+        }
+        QCOMPARE(askRaw(port, "GET", "/player", {{"Sec-Fetch-Dest", "iframe"}}).status, 403);
+        QCOMPARE(askRaw(port, "GET", "/player", {{"Sec-Fetch-Dest", "document"}, {"Sec-Fetch-Site", "cross-site"}}).status, 200);
+        QCOMPARE(askRaw(port, "GET", "/player.js", {{"Sec-Fetch-Site", "cross-site"}}).status, 403);
+
+        // Asked for the network too, or to run on its own, it doesn't start.
+        // With a stand-in for systemctl and a config folder of its own, so
+        // that even if it did, it wouldn't be on the real desktop.
+        QTemporaryDir dir;
+        write(dir.filePath("systemctl"), "#!/bin/sh\ntouch '" + dir.filePath("called").toUtf8() + "'\n");
+        QFile::setPermissions(dir.filePath("systemctl"), QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+        const PathPrefix path(dir.path());
+        const QByteArray config = qgetenv("XDG_CONFIG_HOME");
+        const bool hadConfig = qEnvironmentVariableIsSet("XDG_CONFIG_HOME");
+        qputenv("XDG_CONFIG_HOME", dir.filePath("config").toUtf8());
+        const auto restore = qScopeGuard([&] {
+            if (hadConfig)
+                qputenv("XDG_CONFIG_HOME", config);
+            else
+                qunsetenv("XDG_CONFIG_HOME");
+        });
+        QCOMPARE(Cli::run({"omareader", "serve", "--web", "--lan"}), 1);
+        QCOMPARE(Cli::run({"omareader", "serve", "--web", "--install"}), 1);
+        QCOMPARE(Cli::run({"omareader", "serve", "--web", "--uninstall"}), 1);
+        QVERIFY(!QFileInfo::exists(dir.filePath("called")));
+        QVERIFY(!QFileInfo::exists(dir.filePath("config")));
+    }
+
+    void webReaderTakesTextOnlyFromItsOwnPlayer() {
+        QSettings().remove("voice");
+        QTemporaryDir dir;
+        WebReader web;
+        web.setOverrides(fakeKoko(dir).binary, dir.path());
+        QVERIFY(web.start(0));
+        const quint16 port = web.port();
+        const QByteArray own = web.origin().toLatin1();
+        const FakePlayer player(port);
+        QVERIFY(player.token().size() > 40);
+        const QByteArray bearer = "Bearer " + player.token();
+        const QByteArray body = QJsonDocument(FakePlayer::text({"Read this aloud."})).toJson();
+        WebReader another;
+        QVERIFY(another.start(0));
+
+        const QList<QList<QPair<QByteArray, QByteArray>>> refused{
+            {},
+            {{"Origin", own}},
+            {{"Origin", own}, {"Authorization", "Bearer "}},
+            {{"Origin", own}, {"Authorization", "Bearer made.up"}},
+            {{"Origin", own}, {"Authorization", bearer + "x"}},
+            {{"Origin", own}, {"Authorization", "Bearer x" + player.token()}},
+            // One of another run of omareader's.
+            {{"Origin", own}, {"Authorization", "Bearer " + FakePlayer(another.port()).token()}},
+            // The right token, but not from the player's own page.
+            {{"Authorization", bearer}},
+            {{"Origin", "null"}, {"Authorization", bearer}},
+            {{"Origin", "https://evil.example"}, {"Authorization", bearer}},
+            {{"Origin", own}, {"Authorization", bearer}, {"Sec-Fetch-Site", "cross-site"}},
+            {{"Origin", own}, {"Authorization", bearer}, {"Sec-Fetch-Site", "same-site"}},
+        };
+        for (const auto &headers : refused)
+            QCOMPARE(askRaw(port, "POST", "/sessions", headers, body).status, 401);
+        // A browser asking leave for another site to send the token gets none.
+        const RawAnswer preflight = askRaw(port, "OPTIONS", "/sessions",
+                                           {{"Origin", "https://evil.example"}, {"Access-Control-Request-Headers", "authorization"}});
+        QCOMPARE(preflight.status, 401);
+        QVERIFY(!preflight.head.contains("access-control-"));
+        QCOMPARE(web.sessionCount(), 0);
+
+        const RawAnswer opened = player.ask("POST", "/sessions", FakePlayer::text({"Read this aloud."}));
+        QCOMPARE(opened.status, 201);
+        QCOMPARE(web.sessionCount(), 1);
+        const QByteArray session = "/sessions/" + opened.json().value("session").toString().toLatin1();
+        QCOMPARE(player.ask("GET", session).status, 200);
+        // Another player can neither hear it nor end it.
+        const FakePlayer stranger(port);
+        QVERIFY(stranger.token() != player.token());
+        QCOMPARE(stranger.ask("GET", session).status, 404);
+        QCOMPARE(stranger.ask("GET", session + "/sentences/0").status, 404);
+        QCOMPARE(stranger.ask("DELETE", session).status, 404);
+        QCOMPARE(askRaw(port, "GET", session + "/sentences/0").status, 401);
+        QCOMPARE(web.sessionCount(), 1);
+
+        // None of the pre-processing server is here, nor is this there.
+        for (const QByteArray path : {"/.well-known/omareader", "/jobs/x", "/books/x", "/audio/a/b", "/admin/devices"})
+            QCOMPARE(player.ask("GET", path).status, 404);
+        for (const QByteArray path : {"/pair", "/jobs", "/speak", "/admin/pairing"})
+            QCOMPARE(player.ask("POST", path, {{"code", "x"}}).status, 405);
+        PreprocessServer host(dir.filePath("server"));
+        QVERIFY(host.start(0, false));
+        for (const QByteArray path : {"/", "/player", "/sessions", "/jobs/x"})
+            QCOMPARE(askRaw(host.port(), "GET", path, {{"Authorization", bearer}}).status, 401);
+    }
+
+    void webReaderSpeaksATextWithItsWordsPlaced() {
+        QSettings().remove("voice");
+        QTemporaryDir dir;
+        WebReader web;
+        web.setOverrides(fakeKoko(dir).binary, dir.path());
+        QVERIFY(web.start(0));
+        const FakePlayer player(web.port());
+        auto kept = [] {
+            QStringList files;
+            QDirIterator it(qEnvironmentVariable("XDG_DATA_HOME"), QDir::Files, QDirIterator::Subdirectories);
+            while (it.hasNext()) {
+                const QFileInfo file(it.next());
+                files << file.filePath() + " " + QString::number(file.size());
+            }
+            files.sort();
+            return files;
+        };
+        const QStringList before = kept();
+        const QStringList paragraphs{"It rained,[3] all of  Tuesday. “Come in,” she said.", "https://example.com/a", "FAIL",
+                                     "Naïve café 😀 owners don't mind."};
+        const RawAnswer opened = player.ask("POST", "/sessions", FakePlayer::text(paragraphs));
+        QCOMPARE(opened.status, 201);
+        QVERIFY(!opened.json().value("voice").toString().isEmpty());
+
+        // Every word is where the page has it, however odd what is around it.
+        const QJsonArray sentences = opened.json().value("sentences").toArray();
+        QStringList words;
+        for (const QJsonValue &v : sentences)
+            for (const QJsonValue &w : v.toArray().at(3).toArray())
+                words << paragraphs.at(v.toArray().at(0).toInt()).mid(w.toArray().at(0).toInt(), w.toArray().at(1).toInt());
+        QCOMPARE(words, QStringList({"It", "rained", "all", "of", "Tuesday", "Come", "in", "she", "said", "FAIL", "Naïve", "café",
+                                     "owners", "don't", "mind"}));
+
+        const QByteArray session = "/sessions/" + opened.json().value("session").toString().toLatin1();
+        for (int i = 0; i < sentences.size(); ++i) {
+            const RawAnswer answer = player.ask("GET", session + "/sentences/" + QByteArray::number(i));
+            QCOMPARE(answer.status, 200);
+            const int count = int(sentences.at(i).toArray().at(3).toArray().size());
+            // An address is not read aloud, and a sentence the voice can't
+            // say is passed over.
+            const QString text = paragraphs.at(sentences.at(i).toArray().at(0).toInt());
+            if (count == 0 || text == "FAIL") {
+                QVERIFY(answer.json().value("skipped").toBool());
+                continue;
+            }
+            QCOMPARE(answer.json().value("rate").toInt(), 24000);
+            const QByteArray audio = QByteArray::fromBase64(answer.json().value("audio").toString().toLatin1());
+            QCOMPARE(audio.size(), 3 * 2);
+            QVERIFY(qAbs(qFromLittleEndian<qint16>(audio.constData()) - int(0.1 * 32767)) < 4);
+            const QJsonArray timings = answer.json().value("words").toArray();
+            QCOMPARE(int(timings.size()), count);
+            for (int w = 1; w < count; ++w)
+                QVERIFY(timings.at(w).toArray().at(0).toDouble() >= timings.at(w - 1).toArray().at(0).toDouble());
+            // Paragraphs end with a pause, as in the window.
+            if (i + 1 == sentences.size() || sentences.at(i + 1).toArray().at(0) != sentences.at(i).toArray().at(0))
+                QVERIFY(answer.json().value("pause").toDouble() > 0);
+        }
+        QCOMPARE(player.ask("GET", session + "/sentences/" + QByteArray::number(sentences.size())).status, 404);
+        QCOMPARE(player.ask("GET", session + "/sentences/-1").status, 404);
+        QCOMPARE(player.ask("GET", session + "/sentences/x").status, 404);
+
+        // Nothing of it is kept: not in the audio cache, the library or the
+        // server's folder.
+        QCOMPARE(kept(), before);
+
+        // A new text from the same player takes the old one's place.
+        const RawAnswer again = player.ask("POST", "/sessions", FakePlayer::text({"Something else."}));
+        QCOMPARE(again.status, 201);
+        QCOMPARE(web.sessionCount(), 1);
+        QCOMPARE(player.ask("GET", session).status, 404);
+        QCOMPARE(player.ask("DELETE", "/sessions/" + again.json().value("session").toString().toLatin1()).status, 200);
+        QCOMPARE(web.sessionCount(), 0);
+        // A window that went without a word is noticed.
+        web.setSessionTimeout(100);
+        QCOMPARE(player.ask("POST", "/sessions", FakePlayer::text({"Something else."})).status, 201);
+        QTRY_COMPARE(web.sessionCount(), 0);
+    }
+
+    void webReaderFollowsJumpsThroughALongText() {
+        QSettings().remove("voice");
+        QTemporaryDir dir;
+        WebReader web;
+        web.setOverrides(fakeKoko(dir).binary, dir.path());
+        QVERIFY(web.start(0));
+        const FakePlayer player(web.port());
+        // Longer than one run of the voice.
+        QStringList paragraphs;
+        for (int i = 0; i < 150; ++i)
+            paragraphs << QString("Sentence number %1.").arg(i);
+        const RawAnswer opened = player.ask("POST", "/sessions", FakePlayer::text(paragraphs));
+        QCOMPARE(opened.status, 201);
+        const QByteArray sentences = "/sessions/" + opened.json().value("session").toString().toLatin1() + "/sentences/";
+        QList<int> order;
+        for (int i = 0; i < 70; ++i)
+            order << i;
+        order << 149 << 3 << 4 << 2 << 90 << 89 << 0;
+        for (const int i : std::as_const(order)) {
+            const RawAnswer answer = player.ask("GET", sentences + QByteArray::number(i));
+            QCOMPARE(answer.status, 200);
+            QVERIFY(!answer.json().value("audio").toString().isEmpty());
+        }
+
+        // A voice that stops says why, and can be asked again.
+        const RawAnswer broken = player.ask("POST", "/sessions", FakePlayer::text({"CRASH"}));
+        const QByteArray crash = "/sessions/" + broken.json().value("session").toString().toLatin1() + "/sentences/0";
+        for (int i = 0; i < 2; ++i) {
+            const RawAnswer answer = player.ask("GET", crash);
+            QCOMPARE(answer.status, 500);
+            QVERIFY(answer.json().value("error").toString().contains("Kokoros"));
+        }
+    }
+
+    void webReaderReadsInThePagesLanguage() {
+        QSettings().remove("voice");
+        QTemporaryDir dir;
+        WebReader web;
+        web.setOverrides(fakeKoko(dir).binary, dir.path());
+        QVERIFY(web.start(0));
+        const FakePlayer player(web.port());
+        const QString log = dir.filePath("koko.log");
+        qputenv("FAKE_KOKO_LOG", log.toUtf8());
+        const RawAnswer opened = player.ask("POST", "/sessions", FakePlayer::text({"Bom dia a todos."}, "pt-BR"));
+        const QByteArray session = "/sessions/" + opened.json().value("session").toString().toLatin1();
+        QCOMPARE(player.ask("GET", session + "/sentences/0").status, 200);
+        qunsetenv("FAKE_KOKO_LOG");
+        QFile file(log);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        const QByteArray arguments = file.readAll();
+        QVERIFY2(arguments.contains("--lan pt-br"), arguments);
+        // The voice the user chose is theirs still.
+        QVERIFY(!QSettings().contains("voice/kokoro/voice"));
+        QCOMPARE(VoiceSettings::loadSelected().voice, VoiceSettings::recommended(Engine::Kokoro).voice);
+    }
+
+    void webReaderRefusesWhatItCantRead() {
+        QSettings().remove("voice");
+        QTemporaryDir dir;
+        WebReader web;
+        QVERIFY(web.start(0));
+        const FakePlayer player(web.port());
+        // No voice set up: it says so, and nothing is downloaded.
+        const RawAnswer voiceless = player.ask("POST", "/sessions", FakePlayer::text({"Hello."}));
+        QCOMPARE(voiceless.status, 409);
+        QVERIFY(!voiceless.json().value("error").toString().isEmpty());
+        web.setOverrides(fakeKoko(dir).binary, dir.path());
+
+        QCOMPARE(player.ask("POST", "/sessions", {{"title", "Nothing"}}).status, 400);
+        QCOMPARE(player.ask("POST", "/sessions", FakePlayer::text({"***", "https://example.com/only"})).status, 400);
+        QCOMPARE(player.ask("POST", "/sessions", FakePlayer::text({QString(WebReader::MaxCharacters + 1, 'a')})).status, 413);
+        QCOMPARE(player.ask("POST", "/sessions", FakePlayer::text(QStringList(WebReader::MaxParagraphs + 1, "a"))).status, 413);
+        QCOMPARE(web.sessionCount(), 0);
+        for (int i = 0; i < WebReader::MaxSessions; ++i)
+            QCOMPARE(FakePlayer(web.port()).ask("POST", "/sessions", FakePlayer::text({"Hello."})).status, 201);
+        QCOMPARE(player.ask("POST", "/sessions", FakePlayer::text({"Hello."})).status, 429);
+        QCOMPARE(web.sessionCount(), WebReader::MaxSessions);
+    }
+
+    void webReaderPagesAndBookmarkAreWhole() {
+        WebReader web;
+        QVERIFY(web.start(0));
+        const QString bookmark = web.bookmarklet();
+        QVERIFY(bookmark.startsWith("javascript:"));
+        // Firefox keeps bookmarks of up to 65536 characters.
+        QVERIFY2(bookmark.size() < 60000, qPrintable(QString::number(bookmark.size())));
+        static const QRegularExpression encoded("^javascript:[A-Za-z0-9%._~-]+$");
+        QVERIFY(encoded.match(bookmark).hasMatch());
+        const QString script = QUrl::fromPercentEncoding(bookmark.mid(11).toLatin1());
+        QVERIFY(script.contains("const ORIGIN = \"" + web.origin() + "\";"));
+        QVERIFY(!script.contains("__ORIGIN__") && !script.contains("__STRINGS__"));
+        // It runs inside websites, so it holds nothing to authorise with
+        // and never asks the server for anything itself.
+        for (const char *never : {"data-token", "Bearer", "fetch(", "XMLHttpRequest", "innerHTML", "eval("})
+            QVERIFY2(!script.contains(never), never);
+        // Its text and its orders go to omareader's address only.
+        QCOMPARE(script.count("postMessage("), 1);
+        QVERIFY(script.contains("message), ORIGIN)"));
+
+        QStringList scripts{script};
+        for (const QByteArray path : {"/install.js", "/player.js"})
+            scripts << QString::fromUtf8(askRaw(web.port(), "GET", path).body);
+        QJSEngine engine;
+        for (const QString &source : std::as_const(scripts)) {
+            const QJSValue parsed = engine.evaluate("(function () {\n" + source + "\n})");
+            QVERIFY2(!parsed.isError(), qPrintable(parsed.toString() + " at line " + parsed.property("lineNumber").toString()));
+        }
+        QVERIFY(engine.evaluate("(function () { const = 1; })").isError());
+
+        for (const QByteArray path : {"/", "/player"}) {
+            const QString page = QString::fromUtf8(askRaw(web.port(), "GET", path).body);
+            QVERIFY(page.contains("omareader"));
+            QVERIFY2(!page.contains("{{"), qPrintable(page.mid(page.indexOf("{{"), 60)));
+            // The content policy would stop a script or a style of the
+            // page's own.
+            static const QRegularExpression inlined("<script(?![^>]*\\ssrc=)|<style|\\sstyle=|\\son[a-z]+=");
+            QVERIFY(!inlined.match(page).hasMatch());
+        }
+        // Each window gets a token of its own.
+        QVERIFY(FakePlayer(web.port()).token() != FakePlayer(web.port()).token());
+    }
+
+    void webPlayerIgnoresThePageAfterStop() {
+        // Run the real message listener with a stand-in for the two windows.
+        // Once stopped, only a click in the player may start a new session.
+        QFile script(":/web/player.js");
+        QVERIFY(script.open(QIODevice::ReadOnly));
+        QJSEngine engine;
+        const QJSValue result = engine.evaluate(
+            "(function () {\n"
+            "let listener, toggles = 0;\n"
+            "const noop = () => {};\n"
+            "const element = {addEventListener: noop, dataset: {strings: '{}'}};\n"
+            "const document = {body: element, getElementById: () => element, addEventListener: noop};\n"
+            "const window = {opener: {postMessage: noop}, addEventListener(name, handler) {\n"
+            "  if (name === 'message') listener = handler;\n"
+            "}};\n"
+            "function BroadcastChannel() {}\n"
+            "const setTimeout = noop, setInterval = noop;\n"
+            + QString::fromUtf8(script.readAll()) +
+            "\ntoggle = () => { ++toggles; };\n"
+            "page = 'https://example.org';\n"
+            "const event = {source: window.opener, origin: page, data: {omareader: PROTOCOL, type: 'toggle'}};\n"
+            "listener(event);\n"
+            "agreed = true; state = 'playing'; listener(event);\n"
+            "state = 'stopped'; listener(event);\n"
+            "return toggles; })()");
+        QVERIFY2(!result.isError(), qPrintable(result.toString()));
+        QCOMPARE(result.toInt(), 1);
+    }
+
+    void everyWebReaderStringHasAPortugueseTranslation() {
+        QFile file(QString(OMAREADER_SOURCE) + "/src/i18n/pt-BR.json");
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        const QJsonObject catalog = QJsonDocument::fromJson(file.readAll()).object();
+        QFile source(QString(OMAREADER_SOURCE) + "/src/webreader.cpp");
+        QVERIFY(source.open(QIODevice::ReadOnly));
+        const QString text = QString::fromUtf8(source.readAll());
+        // Long ones are written in several pieces, one after another.
+        static const QRegularExpression call("\\btr\\(\\s*((?:\"(?:[^\"\\\\]|\\\\.)*\"\\s*)+)\\)");
+        static const QRegularExpression piece("\"((?:[^\"\\\\]|\\\\.)*)\"");
+        QVERIFY(call.isValid() && piece.isValid());
+        int found = 0;
+        for (auto it = call.globalMatch(text); it.hasNext(); ++found) {
+            QString key;
+            for (auto p = piece.globalMatch(it.next().captured(1)); p.hasNext();)
+                key += p.next().captured(1);
+            QVERIFY2(catalog.contains(key), qPrintable("no pt-BR entry for: " + key));
+        }
+        QCOMPARE(found, int(text.count(QRegularExpression("\\btr\\("))));
+        QVERIFY(found > 40);
+
+        // And the pages come out in it.
+        QTemporaryDir dir;
+        write(dir.filePath("language"), "pt-BR\n");
+        const QLocale before;
+        Translator translator(dir.filePath("language"));
+        QCoreApplication::installTranslator(&translator);
+        WebReader web;
+        QVERIFY(web.start(0));
+        const QString page = QString::fromUtf8(askRaw(web.port(), "GET", "/").body);
+        const QString bookmark = QUrl::fromPercentEncoding(web.bookmarklet().toLatin1());
+        QCoreApplication::removeTranslator(&translator);
+        QLocale::setDefault(before);
+        QVERIFY(page.contains("lang=\"pt-BR\""));
+        QVERIFY(page.contains("Ler com o omareader"));
+        QVERIFY(bookmark.contains("Pausar"));
     }
 
     void serverPercentShowsTenthsWhileSmall() {

@@ -18,8 +18,10 @@
 #include "qwen.h"
 #include "rsvp.h"
 #include "synthesizer.h"
+#include "translator.h"
 #include "voicesettings.h"
 #include "webimport.h"
+#include "webreader.h"
 
 #include <QCommandLineParser>
 #include <QCoreApplication>
@@ -984,19 +986,60 @@ QStringList networkAddresses(quint16 port) {
     return out;
 }
 
+// Reads web pages aloud in the browser, for this computer only, until it is
+// stopped.
+int serveWeb(quint16 port) {
+    // The pages it serves are in the reader's language, like the window.
+    Translator translator;
+    QCoreApplication::installTranslator(&translator);
+    WebReader reader;
+    QString error;
+    if (!reader.start(port, &error))
+        return fail("Could not listen on port " + QString::number(port) + ": " + error);
+    out() << "omareader serve --web: reading web pages aloud, for this computer only." << Qt::endl
+          << "Add the bookmark to your browser from: " << reader.origin() << "/" << Qt::endl
+          << "Ctrl+C stops it." << Qt::endl;
+    // Stopped in good order, so the voice doesn't go on without it and its
+    // temporary files, with the text it was reading, are removed.
+    interrupted = 0;
+    auto onSignal = [](int) { interrupted = 1; };
+    std::signal(SIGINT, onSignal);
+    std::signal(SIGTERM, onSignal);
+    std::signal(SIGHUP, onSignal);
+    QTimer watch;
+    QObject::connect(&watch, &QTimer::timeout, &reader, [] {
+        if (interrupted)
+            QCoreApplication::quit();
+    });
+    watch.start(200);
+    return QCoreApplication::exec();
+}
+
 int serve(const QStringList &arguments) {
-    Command command("serve", "Read books aloud ahead of time for your other computers: a pre-processing server.");
-    command.parser.addOption({"port", "The port to listen on (7373)", "port", "7373"});
+    Command command("serve", "Read books aloud ahead of time for your other computers: a pre-processing server. "
+                             "With --web, read web pages aloud in this computer's browser instead.");
+    command.parser.addOption({"port", "The port to listen on (7373, or 7374 with --web)", "port"});
+    command.parser.addOption({"web", "Read web pages aloud from a browser bookmark, for this computer only"});
     command.parser.addOption({"lan", "Accept your local network and tailnet too, not only this computer"});
     command.parser.addOption({"install", "Run it in the background, now and at every login (a systemd user service)"});
     command.parser.addOption({"uninstall", "Stop the background service and remove it"});
     if (!command.parse(arguments))
         return command.parser.isSet("help") ? 0 : 1;
-    bool ok = false;
-    const int port = command.parser.value("port").toInt(&ok);
+    const bool web = command.parser.isSet("web");
+    bool ok = true;
+    const int port = command.parser.isSet("port") ? command.parser.value("port").toInt(&ok)
+                                                  : (web ? int(WebReader::DefaultPort) : 7373);
     if (!ok || port < 1 || port > 65535)
         return fail("Use a port between 1 and 65535.");
     const bool lan = command.parser.isSet("lan");
+    if (web) {
+        // Pages are only ever read to the person at this computer.
+        if (lan)
+            return fail("--web answers this computer only, so it can't be used with --lan.");
+        if (command.parser.isSet("install") || command.parser.isSet("uninstall"))
+            return fail("--web runs only while you keep it open, so it can't be used with --install or --uninstall.");
+        return serveWeb(quint16(port));
+    }
     const QString unitPath = QStandardPaths::writableLocation(QStandardPaths::ConfigLocation) + "/systemd/user/omareader-serve.service";
     auto systemctl = [](const QStringList &args) {
         QProcess p;
@@ -1128,6 +1171,7 @@ QString usage() {
            "  voices [--engine E] [--json]    List an engine's voices, languages and tuning\n"
            "  skill [install]                 Print the skill for coding agents, or install it\n"
            "  serve [--lan] [--install]       Read books aloud ahead of time for your other computers\n"
+           "  serve --web                     Read web pages aloud in this computer's browser, from a bookmark\n"
            "  pair [--list] [--revoke NAME]   Print a code to pair a computer with this server\n"
            "  version                         Print the version\n";
 }

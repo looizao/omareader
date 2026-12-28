@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="{{lang}}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>omareader · {{title}}</title>
+<link rel="stylesheet" href="/style.css">
+<script src="/install.js" defer></script>
+</head>
+<body>
+<main class="install">
+  <p class="brand">omareader</p>
+  <h1>{{title}}</h1>
+  <p>{{intro}}</p>
+  <p class="drag"><a id="bookmark" class="primary" href="{{bookmarklet}}">{{bookmark}}</a></p>
+  <p class="muted">{{drag}}</p>
+  <ol>
+    <li>{{step1}}</li>
+    <li>{{step2}}</li>
+    <li>{{step3}}</li>
+  </ol>
+  <p><label for="address">{{manual}}</label></p>
+  <p class="row"><input id="address" readonly value="{{bookmarklet}}"><button id="copy" data-copied="{{copied}}">{{copy}}</button></p>
+  <p>{{fallback}} <a href="/player" target="_blank" rel="noopener">{{paste}}</a></p>
+  <p class="muted">{{privacy}}</p>
+</main>
+</body>
+</html>
