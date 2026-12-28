@@ -6,10 +6,11 @@
 #include "theme.h"
 
 #include <QLocale>
-#include <QtConcurrent>
+#include <QSettings>
+#include <cmath>
 
 ScreenReader::ScreenReader(const QString &directory, ScreenDesk *desk, Theme *theme, QObject *parent)
-    : QObject(parent), m_directory(directory), m_desk(desk), m_theme(theme) {
+    : QObject(parent), m_directory(directory), m_desk(desk), m_theme(theme), m_recogniser(directory), m_scroll(this) {
     // Kokoro as the user has set it up, whichever engine reads their books.
     m_narrator.setTransient(VoiceSettings::load(Engine::Kokoro), directory);
     connect(&m_narrator, &Narrator::stateChanged, this, &ScreenReader::onNarrator);
@@ -29,31 +30,32 @@ ScreenReader::ScreenReader(const QString &directory, ScreenDesk *desk, Theme *th
     connect(&m_capture, &ScreenCapture::picked, this, &ScreenReader::place);
     connect(&m_capture, &ScreenCapture::cancelled, this, &ScreenReader::close);
     connect(&m_capture, &ScreenCapture::captured, this, &ScreenReader::onCaptured);
-    connect(&m_capture, &ScreenCapture::failed, this,
-            [this] { fail(tr("The screen could not be captured."), true); });
-
-    connect(&m_preparing, &QFutureWatcherBase::finished, this, &ScreenReader::recognise);
-    m_recogniser.setStandardErrorFile(QProcess::nullDevice());
-    connect(&m_recogniser, &QProcess::finished, this, [this](int code, QProcess::ExitStatus status) {
-        if (m_state != Recognising)
-            return;
-        m_timeout.stop();
-        if (status == QProcess::NormalExit && code == 0)
-            onRecognised(m_recogniser.readAllStandardOutput());
+    connect(&m_capture, &ScreenCapture::failed, this, [this] {
+        if (const auto grabbed = std::exchange(m_grabbed, nullptr))
+            grabbed({});
         else
-            fail(tr("The text there could not be recognised."), true);
+            fail(tr("The screen could not be captured."), true);
     });
-    connect(&m_recogniser, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
-        if (error == QProcess::FailedToStart && m_state == Recognising)
-            fail(tr("The text there could not be recognised."), true);
+
+    connect(&m_recogniser, &ScreenRecogniser::finished, this, &ScreenReader::onRecognised);
+    connect(&m_recogniser, &ScreenRecogniser::failed, this, [this](bool tooLong) {
+        fail(tooLong ? tr("Recognising the text took too long. Choose a smaller region.")
+                     : tr("The text there could not be recognised."),
+             true);
     });
+    // What is known of the page is recognised while the rest is taken.
+    connect(&m_scroll, &ScreenScroll::grown, this, [this] {
+        m_recogniser.add(m_scroll.page(), false, scale());
+        emit captureChanged();
+    });
+    connect(&m_scroll, &ScreenScroll::finished, this, &ScreenReader::onPage);
+    connect(&m_scroll, &ScreenScroll::failed, this,
+            [this] { fail(tr("The screen could not be captured."), true); });
 
     m_timeout.setSingleShot(true);
     connect(&m_timeout, &QTimer::timeout, this, [this] {
         if (m_state == Failed)
             close();
-        else if (m_state == Recognising)
-            fail(tr("Recognising the text took too long. Choose a smaller region."), true);
         else if (m_state == Preparing)
             fail(tr("The voice took too long to start."), true);
     });
@@ -71,18 +73,20 @@ QString ScreenReader::missing() {
         return voice;
     m_tools = ScreenCapture::Tools::find();
     QStringList packages = m_tools.missing;
-    m_tesseract = PdfOcr::tesseract();
-    m_languages = PdfOcr::chooseLanguages(PdfOcr::installedLanguages(m_tesseract), QLocale().name());
-    if (m_tesseract.isEmpty())
+    const QString tesseract = PdfOcr::tesseract();
+    const QString languages = PdfOcr::chooseLanguages(PdfOcr::installedLanguages(tesseract), QLocale().name());
+    m_recogniser.setTools(tesseract, languages);
+    if (tesseract.isEmpty())
         packages << "tesseract";
-    if (m_languages.isEmpty())
+    if (languages.isEmpty())
         packages << "tesseract-data-eng";
     if (packages.isEmpty())
         return {};
     return tr("Reading the screen needs more packages. Install them with: omarchy-pkg-add %1").arg(packages.join(' '));
 }
 
-void ScreenReader::begin(const QRect &region) {
+void ScreenReader::begin(const QRect &region, bool whole) {
+    m_whole = whole;
     const QString problem = missing();
     if (!problem.isEmpty()) {
         fail(problem);
@@ -122,6 +126,10 @@ void ScreenReader::place(const QRect &region) {
     }
     m_output = outputs.at(index);
     m_picked = region;
+    if (m_whole) {
+        takePage();
+        return;
+    }
     // Again, over the picker, which has a pointer of its own.
     m_desk->hidePointer([this] {
         if (m_state == Picking)
@@ -129,64 +137,172 @@ void ScreenReader::place(const QRect &region) {
     });
 }
 
+double ScreenReader::scale() const {
+    return m_output.geometry.isEmpty() || m_size.isEmpty() ? 1 : double(m_size.width()) / m_output.geometry.width();
+}
+
 void ScreenReader::onCaptured(const QImage &picture) {
-    reach("captured");
     const QRect pixels = ScreenGeometry::toPixels(m_picked, m_output.geometry, picture.size());
-    if (pixels.isEmpty()) {
+    m_size = picture.size();
+    m_corner = pixels.topLeft();
+    // Only what was picked is kept, of the whole output the picture was of.
+    const QImage kept = pixels.isEmpty() ? QImage() : picture.copy(pixels).convertToFormat(QImage::Format_RGB32);
+    if (const auto grabbed = std::exchange(m_grabbed, nullptr)) {
+        grabbed(kept);
+        return;
+    }
+    reach("captured");
+    if (kept.isNull()) {
         fail(tr("The screen could not be captured."), true);
         return;
     }
-    // Only what was picked is kept, of the whole output the picture was of.
-    m_whole = picture.size();
-    m_corner = pixels.topLeft();
-    m_picture = picture.copy(pixels).convertToFormat(QImage::Format_RGB32);
-    m_region = ScreenGeometry::toLogical(pixels, m_output.geometry, m_whole);
+    m_picture = kept;
+    m_region = ScreenGeometry::toLogical(pixels, m_output.geometry, m_size);
     emit pictureChanged();
     setState(Recognising);
     m_desk->showPointer();
-    m_timeout.start(RecogniseMs);
-    m_preparing.setFuture(QtConcurrent::run(
-        [picture = m_picture, scale = double(m_whole.width()) / m_output.geometry.width()] {
-            return ScreenText::prepare(picture, scale);
-        }));
-}
-
-void ScreenReader::recognise() {
-    if (m_state != Recognising)
-        return;
-    m_prepared = m_preparing.result();
-    QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
-    // One picture gains nothing from Tesseract's own threads, which mostly
-    // wait for each other.
-    environment.insert("OMP_THREAD_LIMIT", "1");
-    environment.insert("TMPDIR", m_directory);
-    m_recogniser.setProcessEnvironment(environment);
-    m_recogniser.setChildProcessModifier(ScreenProcess::tied());
-    m_recogniser.start(m_tesseract, ScreenText::arguments(m_languages, m_prepared));
-    m_recogniser.write(m_prepared.image);
-    m_recogniser.closeWriteChannel();
-    m_prepared.image.clear();
+    m_recogniser.add(m_picture, 0, scale());
+    m_recogniser.close();
     // While Tesseract reads, if there was no picker to do it behind.
     QTimer::singleShot(0, this, [] { AudioPlayer::warmUp(); });
 }
 
-void ScreenReader::onRecognised(const QByteArray &tsv) {
+void ScreenReader::takePage() {
+    // The freeze and the sheets over the pointer: what is scrolled has to be
+    // the real thing.
+    m_capture.release();
+    m_desk->showPointer();
+    const ScreenDesk::Target target = m_desk->under(m_picked.center());
+    if (target.id.isEmpty()) {
+        fail(tr("There is no window there to scroll. Choose the page inside one."), true);
+        return;
+    }
+    // The wheel in a terminal can be keys to the program in it.
+    if (target.terminal) {
+        fail(tr("A terminal can't be scrolled for you. Read what it shows instead."), true);
+        return;
+    }
+    m_target = target.id;
+    m_uncovered = false;
+    m_region = QRectF(m_picked.intersected(m_output.geometry).translated(-m_output.geometry.topLeft()));
+    emit pictureChanged();
+    emit captureChanged();
+    setState(Capturing);
+    // The bar is outside the page when there is room, and otherwise over the
+    // bottom of it, where the pictures leave it out.
+    const double height = m_output.geometry.height();
+    const bool beside = m_region.bottom() + BarGap + BarHeight <= height - 6 || m_region.top() - BarGap - BarHeight >= 6;
+    m_grabbed = [this, beside](const QImage &picture) {
+        if (picture.isNull()) {
+            fail(tr("The screen could not be captured."), true);
+            return;
+        }
+        m_scroll.start(beside ? 0 : int(std::ceil((BarHeight + 20) * scale())), m_limits);
+    };
+    // Once the window over it is up. This first picture is only for the
+    // output's scale.
+    QTimer::singleShot(150, this, [this] {
+        if (m_state == Capturing && m_grabbed)
+            m_capture.capture(m_tools, m_output.name);
+        AudioPlayer::warmUp();
+    });
+}
+
+void ScreenReader::grab(const std::function<void(const QImage &)> &done) {
+    m_grabbed = done;
+    m_capture.capture(m_tools, m_output.name);
+}
+
+void ScreenReader::turn(int notches, const std::function<void(bool)> &done) {
+    // Looked at each time: another window there would be scrolled instead.
+    if (m_desk->under(m_picked.center()).id != m_target) {
+        done(false);
+        return;
+    }
+    m_desk->turn(m_region.center(), notches, done);
+}
+
+void ScreenReader::uncover(const std::function<void()> &done) {
+    m_uncovered = true;
+    emit captureChanged();
+    QTimer::singleShot(80, &m_scroll, done);
+}
+
+void ScreenReader::onPage(ScreenScroll::End end) {
+    reach("captured");
+    m_desk->stopTurning();
+    switch (end) {
+    case ScreenScroll::Bottom:
+    case ScreenScroll::Asked:
+        break;
+    case ScreenScroll::Unmoved:
+        m_notice = tr("Nothing there scrolls, so this is what was showing.");
+        break;
+    case ScreenScroll::Limit:
+        m_notice = tr("The page is very long, so only its first part is here.");
+        break;
+    case ScreenScroll::Lost:
+        m_notice = tr("The page is here up to where it could no longer be followed.");
+        break;
+    case ScreenScroll::Stopped:
+        m_notice = tr("Something changed on the screen, so the page is only here up to then.");
+        break;
+    }
+    if (m_notice.isEmpty() && !m_scroll.fromTop())
+        m_notice = tr("The top of the page could not be reached.");
+    if (m_notice.isEmpty() && !m_scroll.restored())
+        m_notice = tr("The page was left scrolled.");
+    m_region = ScreenGeometry::toLogical(m_scroll.area().translated(m_corner), m_output.geometry, m_size);
+    emit pictureChanged();
+    setState(Recognising);
+    m_recogniser.add(m_scroll.page(), true, scale());
+    m_recogniser.close();
+}
+
+void ScreenReader::readWhole() {
+    if (m_whole || m_state == Picking || m_state == Capturing || m_state == Failed || m_state == Closed)
+        return;
+    const QRect picked = m_picked;
+    // First, so nothing that stops now is taken for progress.
+    m_state = Capturing;
+    halt();
+    emit highlightChanged();
+    m_whole = true;
+    m_state = Picking;
+    emit stateChanged();
+    place(picked);
+}
+
+void ScreenReader::readNow() {
+    if (m_state == Capturing)
+        m_scroll.readNow();
+}
+
+void ScreenReader::onRecognised() {
+    if (m_state != Recognising)
+        return;
     reach("recognised");
-    m_text = ScreenText::fromWords(ScreenText::parse(tsv, m_prepared));
+    QList<RecognisedWord> words = m_recogniser.words();
+    m_text = ScreenText::fromWords(m_whole ? ScreenText::withoutSheets(words, scale()) : words);
     if (m_text.isEmpty()) {
         fail(tr("No text was found there. Choose a region with text in it."), true);
         return;
     }
     m_count = 0;
+    m_numbers.clear();
     for (const Sentence &sentence : m_text.book()->sentences)
-        m_count += sentence.speakable();
+        m_numbers.append(m_count += sentence.speakable());
     m_narrator.setBook(m_text.book());
     if (!m_quiet)
         m_narrator.play(0);
 }
 
+QImage ScreenReader::piece(const QRect &pixels) const {
+    return whole() ? m_scroll.page().copy(pixels) : m_picture.copy(pixels);
+}
+
 void ScreenReader::onNarrator() {
-    if (m_state == Failed || m_state == Closed || m_state == Picking)
+    if (m_state == Failed || m_state == Closed || m_state == Picking || m_state == Capturing)
         return;
     switch (m_narrator.state()) {
     case Narrator::Preparing:
@@ -222,16 +338,20 @@ void ScreenReader::updateHighlight() {
     QVariantList word;
     const int index = m_narrator.sentence();
     const auto book = m_text.book();
-    if (m_narrator.active() && book && index >= 0 && index < book->sentenceCount() && !m_picture.isNull()) {
+    if (m_narrator.active() && book && index >= 0 && index < book->sentenceCount() && (whole() || !m_picture.isNull())) {
         const int paragraph = m_narrator.paragraph();
-        const double scale = double(m_whole.width()) / m_output.geometry.width();
+        const double scale = this->scale();
+        const QRect bounds = whole() ? QRect(QPoint(), m_scroll.page().size()) : m_picture.rect();
         // Boxes hug the letters; a little room around them reads better.
         const double room = 2 * scale;
         auto place = [&](const QRectF &box) {
-            return QRectF(box.adjusted(-room, -room, room, room).toRect().intersected(m_picture.rect()));
+            return QRectF(box.adjusted(-room, -room, room, room).toRect().intersected(bounds));
         };
         auto logical = [&](const QRectF &pixels) {
-            return ScreenGeometry::toLogical(pixels.translated(m_corner), m_output.geometry, m_whole);
+            if (whole())
+                return QRectF(m_region.x() + pixels.x() / scale, pixels.y() / scale, pixels.width() / scale,
+                              pixels.height() / scale);
+            return ScreenGeometry::toLogical(pixels.translated(m_corner), m_output.geometry, m_size);
         };
         const QColor accent(m_theme ? m_theme->accent() : QString("#FFD60A"));
         const double radius = m_theme ? qMin(4, m_theme->radius()) * scale : 0;
@@ -242,7 +362,7 @@ void ScreenReader::updateHighlight() {
                 const QRectF pixels = place(box);
                 m_sentence.append(QVariantMap{
                     {"rect", logical(pixels)},
-                    {"image", ScreenImage::tinted(m_picture.copy(pixels.toRect()), accent, 0.26, radius)}});
+                    {"image", ScreenImage::tinted(piece(pixels.toRect()), accent, 0.26, radius)}});
             }
         }
         if (m_narrator.wordStart() >= 0) {
@@ -251,12 +371,10 @@ void ScreenReader::updateHighlight() {
                 const QRectF pixels = place(box);
                 word.append(QVariantMap{
                     {"rect", logical(pixels)},
-                    {"image", ScreenImage::recoloured(m_picture.copy(pixels.toRect()), accent, ink, radius)}});
+                    {"image", ScreenImage::recoloured(piece(pixels.toRect()), accent, ink, radius)}});
             }
         }
-        m_number = 0;
-        for (int i = 0; i <= index; ++i)
-            m_number += book->sentences.at(i).speakable();
+        m_number = m_numbers.value(index);
     } else {
         m_sentence.clear();
         m_tinted = -1;
@@ -296,24 +414,25 @@ void ScreenReader::retry() {
     m_message.clear();
     m_canRetry = false;
     setState(Picking);
-    begin();
+    begin({}, m_whole);
 }
 
 void ScreenReader::halt() {
     m_timeout.stop();
     m_capture.release();
     m_desk->showPointer();
-    m_preparing.waitForFinished();
-    if (m_recogniser.state() != QProcess::NotRunning) {
-        m_recogniser.kill();
-        m_recogniser.waitForFinished(1000);
-    }
+    m_desk->stopTurning();
+    m_grabbed = nullptr;
+    m_scroll.clear();
+    m_recogniser.cancel();
     m_narrator.stop();
     m_narrator.setBook(nullptr); // and the voice with it
     m_text = {};
     m_picture = {};
     m_region = {};
-    m_prepared = {};
+    m_notice.clear();
+    m_numbers.clear();
+    m_uncovered = false;
     m_sentence.clear();
     m_word.clear();
     m_tinted = -1;

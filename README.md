@@ -517,7 +517,7 @@ What you see while it reads is a frozen picture of what you chose, so the
 words stay under the highlight even if the app scrolls or changes. The
 picture also takes the clicks and scrolling meant for what it covers; the
 rest of the screen keeps working with the mouse. It reads what is visible, on
-one monitor at a time. Text in columns is read a column at a time, but
+one monitor at a time, unless you ask for the whole page (below). Text in columns is read a column at a time, but
 choosing one column is surer, and a whole monitor brings its menus, tabs and
 notifications along. If the monitor changes scale or turns while it reads, it
 stops rather than light the wrong words.
@@ -537,8 +537,39 @@ can read under `$XDG_RUNTIME_DIR`, which is memory too, and are deleted when
 the reading ends, even by a crash. There is no history, cache or log of it,
 and the clipboard isn't touched. Without such a directory it won't run.
 
-For long articles in the browser, the bookmark of
-`omareader serve --web` reads the page itself, past what is on the screen.
+### The whole page
+
+Press W (or the button) while it reads to have the whole web page, Google Docs
+tab or PDF that scrolls there, not only what shows. `omareader screen --whole`
+starts that way, and can have a shortcut of its own:
+
+```lua
+o.bind("SUPER + ALT + SHIFT + R", "Read the whole page aloud", "omareader screen --whole")
+```
+
+It goes to the top of the page and scrolls down to its end, taking pictures as
+it goes, puts the page back where it was, and then reads from the top: about a
+second for each screen of it. Meanwhile the bar counts the screens; Enter
+reads what there is so far, and Esc stops at once and leaves the page where it
+got to. The frozen page follows the voice. Look around in it with the wheel or
+↑, ↓, Page Up and Page Down; it follows again once the reading is in sight.
+
+- Choose the page, or just click its window. Toolbars, side panels and
+  headers that stay in place while it scrolls are left out by themselves. In a
+  document with sheets, a header or footer they repeat is read once and page
+  numbers not at all.
+- It turns the mouse wheel over the middle of what you chose, and never clicks
+  or types. The app can tell that it was scrolled: a chat may mark messages as
+  read, and a page may load more as it goes.
+- It joins two pictures only when it is sure how they fit. Where it can't be,
+  such as past a stretch of blank page taller than the window, it ends there
+  and says so in the bar. It also stops when another window comes in between,
+  after 50 screens or a minute.
+- Terminals aren't scrolled, as the wheel can mean keys to the program in one.
+  It needs Hyprland.
+
+For ordinary articles in the browser, the bookmark of `omareader serve --web`
+is quicker and surer still, as it reads the page itself and not a picture.
 
 ## Exporting audio
 
@@ -647,6 +678,7 @@ omareader voices --engine qwen           # voices, languages and tuning ranges
 omareader doctor --json                  # is read-aloud ready?
 omareader screen                         # read a part of the screen aloud
 omareader screen --region "100,200 640x480" --timings
+omareader screen --whole                 # the whole page that scrolls there
 omareader serve --web                    # read web pages aloud from a bookmark
 omareader skill install                  # agent skill for ~/.claude/skills
 ```
@@ -738,7 +770,11 @@ omareader skill install                  # agent skill for ~/.claude/skills
   character came from. `src/screenreader.cpp` hands that to the same
   narrator, which here keeps nothing on disk, and lights the boxes of the
   word being heard. The view (`src/ScreenView.qml`) is a layer surface over
-  the output.
+  the output. For a whole page, `src/screenscroll.cpp` decides what to turn
+  and when, `src/screenwheel.cpp` turns the wheel with a virtual pointer that
+  can do nothing else, `src/screenpage.cpp` joins the pictures and keeps the
+  page compressed in memory, and `src/screenrecogniser.cpp` recognises it
+  piece by piece while the rest is still being taken.
 - `src/exporter.cpp` synthesises the book for exports and pipes the
   samples into `ffmpeg`, then joins the chapters into one file with chapter
   markers, or keeps them as a folder of tracks.

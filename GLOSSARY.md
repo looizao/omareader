@@ -16,6 +16,11 @@ The one capture of the chosen region that is both recognised and shown while
 it is read, so words and highlight can't drift apart.
 _Avoid_: Screenshot, overlay, snapshot
 
+**Whole page**:
+All of what scrolls in a chosen region, taken by scrolling it and joining the
+pictures into one tall **Frozen picture**. One page or document tab at a time.
+_Avoid_: Scrolling screenshot, long capture
+
 **RSVP**:
 Rapid serial visual presentation: a way of reading where the page is replaced
 by one **Flash** at a time, always in the same place, paced by the voice or by

@@ -39,6 +39,9 @@ struct RecognisedWord {
     int block = 0;
     int paragraph = 0;
     int line = 0;
+    // Its line carries on the sentence of the one before, over a gap such as
+    // the end of a page.
+    bool continues = false;
 };
 
 // The text recognised in a picture of the screen: a Book in memory, which
@@ -65,6 +68,13 @@ public:
     // Tesseract's TSV, with the boxes brought back to the picture's pixels.
     static QList<RecognisedWord> parse(const QByteArray &tsv, const Prepared &prepared);
     static ScreenText fromWords(QList<RecognisedWord> words);
+    // The pieces a page was recognised in as one, numbered anew. A paragraph
+    // cut between two of its lines is one again.
+    static QList<RecognisedWord> joined(const QList<QList<RecognisedWord>> &pieces);
+    // A scrolled page without what its sheets repeat: a header or footer
+    // that comes back at even distances is kept once, a page number not at
+    // all, and a sentence that runs over the end of a sheet goes on after it.
+    static QList<RecognisedWord> withoutSheets(QList<RecognisedWord> words, double pixelRatio);
 
     std::shared_ptr<const Book> book() const { return m_book; }
     bool isEmpty() const { return !m_book || m_book->wordCount() == 0; }

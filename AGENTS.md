@@ -91,7 +91,10 @@ release once per push, not once per commit.
   in memory and in the `ScreenSession` directory: never in the library, the
   audio cache, the settings, the clipboard, general temporary files, a log
   or an error message, and never on the network. A program it starts gets
-  `ScreenProcess::tied()`, so it can't outlive the reading.
+  `ScreenProcess::tied()`, so it can't outlive the reading. What it sends
+  to the app it reads is the mouse wheel and nothing else (`ScreenWheel` has
+  no button and no key), only for a whole page the user asked for, only over
+  the window it started on, and never after Esc.
 - Never modify the user's books; save app data atomically (`QSaveFile`).
 - A source file whose header has `Q_OBJECT` ends with
   `#include "moc_<name>.cpp"`, so moc's output is compiled with it instead
@@ -123,6 +126,14 @@ release once per push, not once per commit.
 - A compositor that draws the pointer itself puts it in the pictures `grim`
   and `hyprpicker` take, over the text. `ScreenDesk::hidePointer` covers it
   first.
+- What part of a window takes the mouse changes when the compositor gets to
+  its next frame, some time after Qt says the frame was drawn. `Desk::turn`
+  doesn't wait a fixed time for that: it puts the pointer on the spot and
+  goes on when the window hears it leave, or enter again.
+- Pictures that look alike at a distance (blank stretches, flat colours, a
+  table's rows) join at any distance. `ScreenStitcher` only counts rows that
+  differ from the one above, and gives up rather than guess; try changes to
+  it on `scrollFixtures()`.
 - Qt takes half a second to find the audio outputs the first time it is
   asked; `AudioPlayer::warmUp` does it while there is something to wait for.
 - A raw string ends at the first `)"`, so a regex written as

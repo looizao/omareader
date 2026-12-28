@@ -170,7 +170,9 @@ SessionSynthesizer::SessionSynthesizer(std::unique_ptr<Synthesizer> voice, QObje
     : Synthesizer(parent), m_voice(std::move(voice)) {
     connect(m_voice.get(), &Synthesizer::sentenceReady, this, [this](int id, const SpokenSentence &sentence) {
         m_spoken.insert(id, sentence);
+        m_bytes += sentence.audio.samples.size();
         reported(id);
+        forgetFarthest();
     });
     connect(m_voice.get(), &Synthesizer::sentenceFailed, this, [this](int id, const QString &message) {
         m_failed.insert(id, message);
@@ -187,6 +189,20 @@ SessionSynthesizer::SessionSynthesizer(std::unique_ptr<Synthesizer> voice, QObje
         m_voiceError = error;
         deliver();
     });
+}
+
+void SessionSynthesizer::forgetFarthest() {
+    while (m_bytes > m_mostBytes) {
+        int farthest = -1;
+        for (auto it = m_spoken.cbegin(); it != m_spoken.cend(); ++it)
+            if (!m_wanted.contains(it.key()) && std::abs(it.key() - m_near) > 1
+                && (farthest < 0 || std::abs(it.key() - m_near) > std::abs(farthest - m_near)))
+                farthest = it.key();
+        // The rest is wanted, or about to be.
+        if (farthest < 0)
+            return;
+        m_bytes -= m_spoken.take(farthest).audio.samples.size();
+    }
 }
 
 void SessionSynthesizer::reported(int id) {
@@ -256,6 +272,7 @@ void SessionSynthesizer::deliver() {
         if (!spoken && !m_failed.contains(id))
             break;
         m_wanted.removeFirst();
+        m_near = id;
         if (spoken)
             emit sentenceReady(id, m_spoken.value(id));
         else

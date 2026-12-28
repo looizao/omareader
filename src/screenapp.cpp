@@ -3,23 +3,31 @@
 #include "screenimage.h"
 #include "screenreader.h"
 #include "screensession.h"
+#include "screenwheel.h"
 #include "theme.h"
 #include "translator.h"
 
 #include <QCommandLineParser>
 #include <QGuiApplication>
 #include <QIcon>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QLocalSocket>
+#include <QElapsedTimer>
 #include <QPointer>
 #include <QQmlComponent>
 #include <QQmlContext>
 #include <QQmlEngine>
 #include <QQuickItem>
 #include <QQuickWindow>
+#include <QRegularExpression>
 #include <QScreen>
 #include <QSocketNotifier>
 #include <QTextStream>
 #include <algorithm>
 #include <memory>
+#include <tuple>
 #include <csignal>
 #include <fcntl.h>
 #include <unistd.h>
@@ -29,10 +37,37 @@ QString tr(const char *text) { return QCoreApplication::translate("ScreenApp", t
 
 void say(const QString &message) { QTextStream(stderr) << "omareader: " << message << Qt::endl; }
 
+// Hyprland answers in a millisecond or two, or not at all.
+constexpr int AnswerMs = 300;
+
 int wake[2] = {-1, -1};
 void onSignal(int) {
     const char byte = 1;
     [[maybe_unused]] const auto written = ::write(wake[1], &byte, 1);
+}
+
+// Hyprland's own list of what is open, asked for on its socket. Nothing in
+// the answer is kept but where the windows are and what kind they are.
+QJsonArray hyprland(const QByteArray &question) {
+    const QString signature = qEnvironmentVariable("HYPRLAND_INSTANCE_SIGNATURE");
+    if (signature.isEmpty())
+        return {};
+    QLocalSocket socket;
+    socket.connectToServer(qEnvironmentVariable("XDG_RUNTIME_DIR") + "/hypr/" + signature + "/.socket.sock");
+    if (!socket.waitForConnected(AnswerMs))
+        return {};
+    socket.write("j/" + question);
+    QByteArray answer;
+    while (socket.waitForReadyRead(AnswerMs))
+        answer += socket.readAll();
+    return QJsonDocument::fromJson(answer + socket.readAll()).array();
+}
+
+QScreen *screenNamed(const QString &name) {
+    for (QScreen *screen : QGuiApplication::screens())
+        if (screen->name() == name)
+            return screen;
+    return nullptr;
 }
 
 // The compositor's outputs, and a sheet over each to hide the pointer with.
@@ -100,7 +135,175 @@ public:
         }
     }
 
+    Target under(const QPoint &place) const override {
+        QSet<int> showing; // the workspaces on the screens
+        const QJsonArray monitors = hyprland("monitors");
+        for (const QJsonValue &monitor : monitors) {
+            showing.insert(monitor["activeWorkspace"]["id"].toInt());
+            if (const int special = monitor["specialWorkspace"]["id"].toInt())
+                showing.insert(special);
+        }
+        QJsonObject top;
+        // The one on top: a special workspace's, then a full screen one,
+        // then a floating one, and of those alike the last one used.
+        auto rank = [](const QJsonObject &window) {
+            return std::tuple(window["workspace"].toObject()["id"].toInt() < 0, window["fullscreen"].toInt() > 0,
+                              window["floating"].toBool(), -window["focusHistoryID"].toInt());
+        };
+        const QJsonArray clients = hyprland("clients");
+        for (const QJsonValue &client : clients) {
+            const QJsonObject window = client.toObject();
+            const QRect area(window["at"].toArray().at(0).toInt(), window["at"].toArray().at(1).toInt(), window["size"].toArray().at(0).toInt(),
+                             window["size"].toArray().at(1).toInt());
+            if (window["mapped"].toBool() && !window["hidden"].toBool() && area.contains(place)
+                && (showing.contains(window["workspace"].toObject()["id"].toInt()) || window["pinned"].toBool())
+                && (top.isEmpty() || rank(window) > rank(top)))
+                top = window;
+        }
+        if (top.isEmpty())
+            return {};
+        static const QRegularExpression terminal(
+            "alacritty|foot|ghostty|kitty|wezterm|konsole|xterm|terminal|^org\\.omarchy\\.|^tui\\.",
+            QRegularExpression::CaseInsensitiveOption);
+        const QJsonArray at = top["at"].toArray(), size = top["size"].toArray();
+        return {QString("%1 %2,%3 %4x%5 %6")
+                    .arg(top["address"].toString())
+                    .arg(at.at(0).toInt()).arg(at.at(1).toInt()).arg(size.at(0).toInt()).arg(size.at(1).toInt())
+                    .arg(top["workspace"].toObject()["id"].toInt()),
+                terminal.match(top["class"].toString()).hasMatch()};
+    }
+
+    // The reader's window, which takes the mouse and the keyboard while a
+    // page is scrolled under it.
+    void setWindow(QQuickWindow *window) {
+        m_window = window;
+        m_inside = false;
+        window->installEventFilter(this);
+    }
+
+    bool eventFilter(QObject *object, QEvent *event) override {
+        if (object == m_window && (event->type() == QEvent::Enter || event->type() == QEvent::Leave))
+            m_inside = event->type() == QEvent::Enter;
+        return false;
+    }
+
+    void turn(const QPointF &place, int notches, const std::function<void(bool)> &done) override {
+        stopTurning();
+        if (!m_window || !m_window->screen()) {
+            done(false);
+            return;
+        }
+        if (!m_wheel || m_wheelScreen != m_window->screen()) {
+            m_wheelScreen = m_window->screen();
+            m_wheel = ScreenWheel::create(m_wheelScreen);
+        }
+        m_turned = done;
+        m_place = place;
+        m_notches = notches;
+        m_letGo.start();
+        if (m_wheel)
+            whenLetGo();
+        else
+            finish(false);
+    }
+
+    void stopTurning() override {
+        ++m_turn;
+        m_turned = nullptr;
+        if (m_open)
+            letThrough(false);
+    }
+
 private:
+    // With Ctrl held the wheel zooms, and with Super it is the desktop's.
+    void whenLetGo() {
+        if (QGuiApplication::queryKeyboardModifiers() == Qt::NoModifier) {
+            open();
+        } else if (m_letGo.elapsed() > LetGoMs) {
+            finish(false);
+        } else {
+            QTimer::singleShot(30, this, [this, turn = m_turn] {
+                if (turn == m_turn)
+                    whenLetGo();
+            });
+        }
+    }
+
+    // The window takes the mouse everywhere but at the one spot the wheel is
+    // turned over, and there only while it is. Each change counts once the
+    // compositor shows it does: when the pointer, put on that spot, leaves
+    // the window or enters it again.
+    void open() {
+        untilInside(true, [this] {
+            letThrough(true);
+            untilInside(false, [this] {
+                m_wheel->turn(m_notches);
+                ScreenWheel::settle();
+                letThrough(false);
+                untilInside(true, [this] { finish(true); });
+            });
+        });
+    }
+
+    void letThrough(bool open) {
+        m_open = open;
+        if (!m_window)
+            return;
+        QRegion region(QRect(QPoint(), m_window->size()));
+        if (open)
+            region -= QRect(m_place.toPoint() - QPoint(Spot / 2, Spot / 2), QSize(Spot, Spot));
+        m_window->setMask(region);
+        m_window->requestUpdate();
+    }
+
+    void untilInside(bool inside, const std::function<void()> &then) {
+        m_waited.start();
+        poke(inside, then);
+    }
+
+    void poke(bool inside, const std::function<void()> &then) {
+        // A move to where it already is wouldn't be one.
+        m_nudge = !m_nudge;
+        m_wheel->point(m_place + QPointF(m_nudge ? 0.5 : -0.5, 0));
+        ScreenWheel::settle();
+        QTimer::singleShot(PokeMs, this, [this, turn = m_turn, inside, then] {
+            if (turn != m_turn)
+                return;
+            if (m_inside == inside)
+                then();
+            else if (m_waited.elapsed() > AnsweredMs)
+                finish(false);
+            else
+                poke(inside, then);
+        });
+    }
+
+    void finish(bool turned) {
+        const auto done = m_turned;
+        stopTurning();
+        if (done)
+            QTimer::singleShot(0, this, [this, turn = m_turn, done, turned] {
+                if (turn == m_turn)
+                    done(turned);
+            });
+    }
+
+    static constexpr int Spot = 4;
+    static constexpr int LetGoMs = 5000;
+    static constexpr int PokeMs = 8;
+    static constexpr int AnsweredMs = 1000;
+    QPointer<QQuickWindow> m_window;
+    std::unique_ptr<ScreenWheel> m_wheel;
+    QPointer<QScreen> m_wheelScreen;
+    std::function<void(bool)> m_turned;
+    QPointF m_place;
+    int m_notches = 0;
+    quint64 m_turn = 0;
+    bool m_open = false;
+    bool m_inside = false; // the pointer, in the window
+    bool m_nudge = false;
+    QElapsedTimer m_letGo, m_waited;
+
     static constexpr int FrameMs = 40;
     static constexpr int LongestMs = 200;
     QQmlComponent m_sheet;
@@ -109,20 +312,13 @@ private:
     QTimer m_wait, m_covered;
 };
 
-QScreen *screenNamed(const QString &name) {
-    for (QScreen *screen : QGuiApplication::screens())
-        if (screen->name() == name)
-            return screen;
-    return nullptr;
-}
-
 // The window over the output being read, or the small one a message is
 // shown in. A layer surface can't move to another output, so each showing
 // has a window of its own.
 class Overlay : public QObject {
 public:
-    Overlay(QQmlEngine *engine, ScreenReader *reader)
-        : m_reader(reader), m_component(std::make_unique<QQmlComponent>(engine, QUrl("qrc:/ScreenWindow.qml"))) {
+    Overlay(QQmlEngine *engine, ScreenReader *reader, Desk *desk)
+        : m_reader(reader), m_desk(desk), m_component(std::make_unique<QQmlComponent>(engine, QUrl("qrc:/ScreenWindow.qml"))) {
         // Without the layer shell there is still a way to say so.
         m_layered = !m_component->isError();
         if (!m_layered)
@@ -173,6 +369,7 @@ private:
         }
         m_window->setProperty("output", QVariant::fromValue(screen));
         m_component->completeCreate();
+        m_desk->setWindow(m_window);
         // Only the picture and the controls take the mouse; the rest of the
         // screen stays usable.
         if (auto *view = m_window->findChild<QQuickItem *>("screenView")) {
@@ -180,7 +377,8 @@ private:
                 QRegion region;
                 for (const QVariant &area : view->property("blocked").toList())
                     region += area.toRectF().toAlignedRect();
-                if (m_window && m_layered && !region.isEmpty())
+                // While a page is taken, the desk says what takes it.
+                if (m_window && m_layered && !region.isEmpty() && m_reader->state() != ScreenReader::Capturing)
                     m_window->setMask(region);
             };
             QObject::connect(view, SIGNAL(blockedChanged()), &m_relay, SLOT(start()));
@@ -194,6 +392,7 @@ private:
     }
 
     ScreenReader *m_reader;
+    Desk *m_desk;
     std::unique_ptr<QQmlComponent> m_component;
     QPointer<QQuickWindow> m_window;
     QTimer m_relay;
@@ -202,6 +401,7 @@ private:
 
 struct Wanted {
     QRect region;
+    bool whole = false;
     bool timings = false;
 };
 
@@ -265,7 +465,7 @@ int read(int argc, char *argv[], const Wanted &wanted, ScreenSession *session, S
         reader.close();
     });
 
-    Overlay overlay(&engine, &reader);
+    Overlay overlay(&engine, &reader, &desk);
     QTimer::singleShot(0, &reader, [&] {
         if (!session)
             reader.fail(tr("Reading the screen needs a private directory in memory (XDG_RUNTIME_DIR), "
@@ -274,7 +474,7 @@ int read(int argc, char *argv[], const Wanted &wanted, ScreenSession *session, S
             reader.fail(tr("Reading the screen needs more packages. Install them with: omarchy-pkg-add %1")
                             .arg("layer-shell-qt"));
         else
-            reader.begin(wanted.region);
+            reader.begin(wanted.region, wanted.whole);
     });
     app.exec();
     return status;
@@ -290,9 +490,11 @@ int ScreenApp::run(int argc, char *argv[]) {
     parser.setApplicationDescription(
         "Read aloud the text in a part of the screen, each word lighting up over a frozen picture of it.\n"
         "Drag over a region, click or press Enter for a window, or Ctrl+Enter for the whole monitor.\n"
-        "Space pauses, Left and Right move by sentence, Esc closes. Nothing is saved or sent anywhere.");
+        "Space pauses, Left and Right move by sentence, W reads the whole page, Esc closes.\n"
+        "Nothing is saved or sent anywhere.");
     parser.addOption({{"h", "help"}, "Show this help"});
     parser.addOption({"region", "Read this region instead of asking, in the compositor's coordinates", "X,Y WxH"});
+    parser.addOption({"whole", "Read the whole page or document that scrolls there, by scrolling it"});
     parser.addOption({"timings", "Print how long each stage took"});
     if (!parser.parse(arguments)) {
         say(parser.errorText());
@@ -303,6 +505,7 @@ int ScreenApp::run(int argc, char *argv[]) {
         return 0;
     }
     Wanted wanted;
+    wanted.whole = parser.isSet("whole");
     wanted.timings = parser.isSet("timings");
     if (parser.isSet("region")) {
         wanted.region = ScreenGeometry::parse(parser.value("region"));
@@ -312,7 +515,7 @@ int ScreenApp::run(int argc, char *argv[]) {
         }
     }
     if (!parser.positionalArguments().isEmpty()) {
-        say("Use: omareader screen [--region \"X,Y WxH\"] [--timings]");
+        say("Use: omareader screen [--whole] [--region \"X,Y WxH\"] [--timings]");
         return 1;
     }
     if (qEnvironmentVariableIsEmpty("WAYLAND_DISPLAY")) {

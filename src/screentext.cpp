@@ -199,6 +199,20 @@ struct Line {
     QRectF box;
 };
 
+QList<Line> inLines(const QList<RecognisedWord> &words) {
+    QList<Line> lines;
+    for (const RecognisedWord &word : words) {
+        const bool sameLine = !lines.isEmpty() && lines.last().words.last().block == word.block
+                              && lines.last().words.last().paragraph == word.paragraph
+                              && lines.last().words.last().line == word.line;
+        if (!sameLine)
+            lines.append(Line{});
+        lines.last().words.append(word);
+        lines.last().box |= word.box;
+    }
+    return lines;
+}
+
 // In the plain typefaces screens use, a capital I is a bare stroke, which
 // often comes out as a bar. One on its own before an ordinary word, at the
 // start of a sentence or in the middle of one, is the word I; a line with
@@ -227,18 +241,11 @@ void readBarsAsI(QList<RecognisedWord> &words) {
 
 ScreenText ScreenText::fromWords(QList<RecognisedWord> words) {
     readBarsAsI(words);
-    QList<Line> lines;
-    for (const RecognisedWord &word : std::as_const(words)) {
-        if (isNoise(word))
-            continue;
-        const bool sameLine = !lines.isEmpty() && lines.last().words.last().block == word.block
-                              && lines.last().words.last().paragraph == word.paragraph
-                              && lines.last().words.last().line == word.line;
-        if (!sameLine)
-            lines.append(Line{});
-        lines.last().words.append(word);
-        lines.last().box |= word.box;
-    }
+    QList<RecognisedWord> clean;
+    for (const RecognisedWord &word : std::as_const(words))
+        if (!isNoise(word))
+            clean.append(word);
+    const QList<Line> lines = inLines(clean);
 
     ScreenText text;
     Chapter chapter;
@@ -279,8 +286,9 @@ ScreenText ScreenText::fromWords(QList<RecognisedWord> words) {
             const bool newBlock = first.block != last.block;
             // Tesseract starts a new paragraph at any change of indentation,
             // which can fall in the middle of a sentence.
-            const bool goesOn = !newBlock && initial.isLower() && !endsSentence(last.text)
-                                && line.box.top() - before.box.bottom() < taller;
+            const bool goesOn = first.continues
+                                || (!newBlock && initial.isLower() && !endsSentence(last.text)
+                                    && line.box.top() - before.box.bottom() < taller);
             if (!goesOn
                 && (newBlock || first.paragraph != last.paragraph || line.box.top() - before.box.bottom() > taller * 1.1
                     || taller > shorter * 1.7 || (cutShort && !initial.isLower())))
@@ -314,6 +322,118 @@ ScreenText ScreenText::fromWords(QList<RecognisedWord> words) {
     book->segment();
     text.m_book = book;
     return text;
+}
+
+QList<RecognisedWord> ScreenText::joined(const QList<QList<RecognisedWord>> &pieces) {
+    QList<RecognisedWord> all;
+    int blocks = 0, paragraphs = 0, line = 0;
+    for (const QList<RecognisedWord> &piece : pieces) {
+        const QList<Line> lines = inLines(piece);
+        if (lines.isEmpty())
+            continue;
+        QHash<int, int> block;                       // the piece's to the page's
+        QHash<std::pair<int, int>, int> paragraph;
+        if (!all.isEmpty()) {
+            const Line before = inLines(all).last();
+            const RecognisedWord &last = before.words.last(), &first = lines.first().words.first();
+            const QRectF a = before.box, b = lines.first().box;
+            const double taller = qMax(a.height(), b.height());
+            if (b.top() - a.bottom() <= taller * 1.1 && std::abs(a.left() - b.left()) <= taller * 1.5) {
+                block.insert(first.block, last.block);
+                paragraph.insert({first.block, first.paragraph}, last.paragraph);
+            }
+        }
+        for (const Line &one : lines) {
+            ++line;
+            for (RecognisedWord word : one.words) {
+                const std::pair key(word.block, word.paragraph);
+                if (!block.contains(word.block))
+                    block.insert(word.block, ++blocks);
+                if (!paragraph.contains(key))
+                    paragraph.insert(key, ++paragraphs);
+                word.block = block.value(word.block);
+                word.paragraph = paragraph.value(key);
+                word.line = line;
+                all.append(word);
+            }
+        }
+    }
+    return all;
+}
+
+QList<RecognisedWord> ScreenText::withoutSheets(QList<RecognisedWord> words, double pixelRatio) {
+    words.removeIf(isNoise);
+    QList<Line> lines = inLines(words);
+    // The lines that say the same but for their numbers, and where they are.
+    QHash<QString, QList<int>> alike;
+    for (int i = 0; i < lines.size(); ++i) {
+        QString key;
+        for (const RecognisedWord &word : std::as_const(lines[i].words))
+            for (const QChar c : word.text)
+                if (c.isDigit() ? !key.endsWith('#') : c.isLetter())
+                    key += c.isDigit() ? QChar('#') : c.toLower();
+        if (!key.isEmpty() && key.size() <= 90)
+            alike[key].append(i);
+    }
+    QSet<int> dropped;
+    for (auto it = alike.cbegin(); it != alike.cend(); ++it) {
+        const QList<int> &at = it.value();
+        if (at.size() < 3)
+            continue;
+        // A sheet is taller than this however far it was zoomed out, and
+        // each is as tall as the last.
+        double pitch = 1e9;
+        for (int i = 1; i < at.size(); ++i)
+            pitch = qMin(pitch, lines.at(at.at(i)).box.top() - lines.at(at.at(i - 1)).box.top());
+        if (pitch < 400 * pixelRatio)
+            continue;
+        const bool even = [&] {
+            for (int i = 1; i < at.size(); ++i) {
+                const QRectF a = lines.at(at.at(i - 1)).box, b = lines.at(at.at(i)).box;
+                const double sheets = std::round((b.top() - a.top()) / pitch);
+                if (std::abs(b.top() - a.top() - sheets * pitch) > 6 * pixelRatio * sheets || sheets > 3
+                    || std::abs(a.center().x() - b.center().x()) > 12 * pixelRatio)
+                    return false;
+            }
+            return true;
+        }();
+        if (!even)
+            continue;
+        for (int i = it.key() == "#" ? 0 : 1; i < at.size(); ++i)
+            dropped.insert(at.at(i));
+    }
+
+    QList<Line> kept;
+    for (int i = 0; i < lines.size(); ++i)
+        if (!dropped.contains(i))
+            kept.append(lines.at(i));
+    // Where the text's right edge is, by its left one.
+    auto reach = [&](const Line &line) {
+        double right = 0;
+        for (const Line &other : std::as_const(kept))
+            if (std::abs(other.box.top() - line.box.top()) < 1200 * pixelRatio
+                && std::abs(other.box.left() - line.box.left()) < line.box.height())
+                right = qMax(right, other.box.right());
+        return right;
+    };
+    QList<RecognisedWord> out;
+    for (int i = 0; i < kept.size(); ++i) {
+        Line &line = kept[i];
+        if (i > 0) {
+            const Line &before = kept.at(i - 1);
+            const double shorter = qMin(line.box.height(), before.box.height());
+            const double taller = qMax(line.box.height(), before.box.height());
+            const double gap = line.box.top() - before.box.bottom();
+            const double right = reach(before);
+            line.words.first().continues =
+                gap > taller && gap < 600 * pixelRatio && line.words.first().text.at(0).isLower()
+                && !endsSentence(before.words.last().text) && taller < shorter * 1.5
+                && std::abs(line.box.left() - before.box.left()) < taller * 1.5
+                && before.box.right() > right - (right - before.box.left()) * 0.22;
+        }
+        out += line.words;
+    }
+    return out;
 }
 
 QList<QRectF> ScreenText::wordBoxes(int paragraph, int start, int end) const {

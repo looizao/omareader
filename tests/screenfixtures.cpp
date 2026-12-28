@@ -156,3 +156,114 @@ double wordAccuracy(const QString &reference, const QString &recognised) {
     }
     return qMax(0.0, 1.0 - double(row.last()) / a.size());
 }
+
+QList<ScrollFixture> scrollFixtures() {
+    static QList<ScrollFixture> made;
+    if (!made.isEmpty())
+        return made;
+    static const QStringList words = QString("morning stone paper orchard silver market winter river candle copper window engine "
+                                             "gentle ladder kettle garden bridge valley travel story lamp harbour quiet basket "
+                                             "station letter winding evening narrow meadow").split(' ');
+    QList<ScrollFixture> list;
+    for (int i = 0; i < 36; ++i) {
+        // Each fixture has another mix of these, so all pairs come up.
+        const int theme = i % 3, size = QList<int>{13, 16, 20}.at((i / 3) % 3), header = (i / 2) % 4, side = (i / 5) % 3;
+        const bool footer = i % 4 == 1, bar = i % 2 == 0, table = i % 6 == 2, pictures = i % 5 == 3, blanks = i % 7 == 4;
+        const QColor back = QList<QColor>{"#ffffff", "#1e1e2e", "#fdf6e3"}.at(theme);
+        const QColor ink = QList<QColor>{"#202124", "#cdd6f4", "#586e75"}.at(theme);
+        const QColor raised = QList<QColor>{"#eef2f8", "#313244", "#eee8d5"}.at(theme);
+        const int headerRows = header ? 48 : 0, left = side ? 190 : 40, width = 440;
+
+        ScrollFixture fixture;
+        fixture.name = QString("%1 %2 px header %3 side %4%5%6%7%8%9").arg(QStringList{"light", "dark", "sepia"}.at(theme))
+                           .arg(size).arg(header).arg(side).arg(footer ? " footer" : "", bar ? " scrollbar" : "",
+                                table ? " table" : "", pictures ? " pictures" : "", blanks ? " blanks" : "");
+        fixture.header = headerRows;
+        // A long step past a blank would leave nothing in sight to go by, and
+        // one past a picture would leave some of it only ever seen half drawn.
+        fixture.step = blanks || pictures ? 180 : QList<int>{120, 210, 333, 360}.at(i % 4);
+        fixture.column = QRect(left, 0, width, ScrollFixture::ViewHeight);
+
+        QImage page(ScrollFixture::ViewWidth, 3600 + i * 37, QImage::Format_RGB32);
+        page.fill(back);
+        QPainter painter(&page);
+        QFont font("DejaVu Sans");
+        font.setPixelSize(size);
+        painter.setFont(font);
+        painter.setPen(ink);
+        QList<QRect> late;
+        quint32 seed = quint32(i) * 7919 + 1;
+        auto next = [&](int below) {
+            seed = seed * 1103515245u + 12345u;
+            return int((seed >> 16) % quint32(below));
+        };
+        const int lineHeight = size * 3 / 2;
+        int number = 0;
+        for (int y = headerRows + 24; y < page.height() - lineHeight - 10;) {
+            if (pictures && number % 23 == 11) {
+                const QRect box(left, y + 6, 260, 150);
+                painter.fillRect(box, QColor("#7aa2f7"));
+                for (int k = 0; k < 30; ++k)
+                    painter.fillRect(box.left() + next(240), box.top() + next(140), 14, 8, QColor::fromHsv(next(360), 200, 200));
+                late << box;
+                y += 170;
+            } else if (blanks && number % 29 == 17) {
+                y += 230;
+            } else if (table && (number / 14) % 2) {
+                // Rows alike but for their numbers.
+                painter.drawText(left, y + size, QString("Copper kettle"));
+                painter.drawText(left + 180, y + size, QString("in stock"));
+                painter.drawText(left + 330, y + size, QString::number(1000 + next(9000)));
+                y += lineHeight;
+            } else {
+                QString line = QString::number(number + 1);
+                while (true) {
+                    const QString more = line + ' ' + words.at(next(int(words.size())));
+                    if (QFontMetrics(font).horizontalAdvance(more) > width - 10)
+                        break;
+                    line = more;
+                }
+                painter.drawText(left, y + size, line);
+                y += lineHeight + (number % 5 == 4 ? lineHeight : 0);
+            }
+            ++number;
+        }
+        painter.end();
+        fixture.page = page;
+
+        fixture.view = [=](int y) {
+            QImage view = page.copy(0, y, ScrollFixture::ViewWidth, ScrollFixture::ViewHeight);
+            QPainter p(&view);
+            p.setFont(font);
+            // A picture only arrives once it is well inside.
+            for (const QRect &box : late)
+                if (y < page.height() - ScrollFixture::ViewHeight && box.translated(0, -y).bottom() > ScrollFixture::ViewHeight - 90)
+                    p.fillRect(box.translated(0, -y), QColor("#dddddd"));
+            if (side) {
+                p.fillRect(0, 0, 170, ScrollFixture::ViewHeight, side == 1 ? raised : back);
+                for (int k = 0; k < 9; ++k) {
+                    // Where the reading is, lit in the outline.
+                    const bool here = side == 2 && k == qMin(8, y / 400);
+                    p.setPen(here ? QColor("#1a73e8") : ink);
+                    p.drawText(12, 90 + k * 30, words.at(k * 3));
+                }
+            }
+            if (header) {
+                // 1: another colour; 2: the page's own; 3: tinted once scrolled.
+                p.fillRect(0, 0, ScrollFixture::ViewWidth, headerRows, header == 1 ? QColor("#234567") : header == 3 && y > 0 ? raised : back);
+                p.setPen(header == 1 ? QColor(Qt::white) : ink);
+                p.drawText(left, 30, "The Daily Fixture  File  Edit  View  Tools");
+            }
+            if (footer) {
+                p.fillRect(0, ScrollFixture::ViewHeight - 36, ScrollFixture::ViewWidth, 36, raised);
+                p.setPen(ink);
+                p.drawText(left, ScrollFixture::ViewHeight - 12, "We use cookies  Accept  Decline");
+            }
+            if (bar)
+                p.fillRect(ScrollFixture::ViewWidth - 9, 4 + (ScrollFixture::ViewHeight - 80) * y / page.height(), 6, 70, QColor("#888888"));
+            return view;
+        };
+        list << fixture;
+    }
+    return made = list;
+}

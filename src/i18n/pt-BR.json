@@ -652,5 +652,18 @@
   "No text was found there. Choose a region with text in it.": "Nenhum texto foi encontrado ali. Escolha uma região com texto.",
   "The display changed, so the picture no longer lines up with it.": "A tela mudou, então a imagem não coincide mais com ela.",
   "omareader is already reading the screen.": "O omareader já está lendo a tela.",
-  "Reading the screen needs a private directory in memory (XDG_RUNTIME_DIR), and there isn't one.": "Ler a tela precisa de um diretório privado na memória (XDG_RUNTIME_DIR), e não há um."
+  "Reading the screen needs a private directory in memory (XDG_RUNTIME_DIR), and there isn't one.": "Ler a tela precisa de um diretório privado na memória (XDG_RUNTIME_DIR), e não há um.",
+  "Taking the whole page": "Capturando a página inteira",
+  "Whole page": "Página inteira",
+  "1 screen": "1 tela",
+  "%1 screens": "%1 telas",
+  "Read what there is": "Ler o que já tem",
+  "There is no window there to scroll. Choose the page inside one.": "Não há uma janela ali para rolar. Escolha a página dentro de uma.",
+  "A terminal can't be scrolled for you. Read what it shows instead.": "Não é possível rolar um terminal por você. Leia o que ele mostra.",
+  "Nothing there scrolls, so this is what was showing.": "Nada ali rola, então isto é o que estava aparecendo.",
+  "The page is very long, so only its first part is here.": "A página é muito longa, então só a primeira parte está aqui.",
+  "The page is here up to where it could no longer be followed.": "A página está aqui até onde foi possível acompanhá-la.",
+  "Something changed on the screen, so the page is only here up to then.": "Algo mudou na tela, então a página só está aqui até aquele ponto.",
+  "The top of the page could not be reached.": "Não foi possível chegar ao começo da página.",
+  "The page was left scrolled.": "A página ficou rolada em outro ponto."
 }

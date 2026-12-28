@@ -81,6 +81,7 @@
 #include "screenfixtures.h"
 #include "screenimage.h"
 #include "screenreader.h"
+#include "screenscroll.h"
 #include "screensession.h"
 #include "screentext.h"
 #include "speech.h"
@@ -316,8 +317,52 @@ public:
         done();
     }
     void showPointer() override { hidden = false; }
+    Target under(const QPoint &) const override { return target; }
+    void turn(const QPointF &, int notches, const std::function<void(bool)> &done) override {
+        turned << notches;
+        if (scroll)
+            scroll(notches);
+        done(true);
+    }
+    void stopTurning() override {}
+    Target target{"window", false};
+    std::function<void(int)> scroll;
+    QList<int> turned;
     QList<Output> list{{"FAKE-1", QRect(100, 50, 800, 600)}};
     bool hidden = false;
+};
+
+// An app with a page in it, scrolled as a real one would be.
+class FakePlace : public ScreenPlace {
+public:
+    explicit FakePlace(const ScrollFixture &page, int y = 0) : fixture(page), y(y) {}
+    void grab(const std::function<void(const QImage &)> &done) override {
+        QImage view = fixture.view(y);
+        if (!covered.isNull() && !uncovered) {
+            QPainter painter(&view);
+            painter.fillRect(covered, Qt::black);
+        }
+        QTimer::singleShot(0, &context, [done, view] { done(view); });
+    }
+    void turn(int notches, const std::function<void(bool)> &done) override {
+        ++turns;
+        const bool safe = turns <= mostTurns;
+        if (safe)
+            y = qBound(0, y + notches * notch, fixture.end());
+        QTimer::singleShot(0, &context, [done, safe] { done(safe); });
+    }
+    void uncover(const std::function<void()> &done) override {
+        uncovered = true;
+        QTimer::singleShot(0, &context, done);
+    }
+    ScrollFixture fixture;
+    int y = 0;
+    int notch = 57;
+    int turns = 0;
+    int mostTurns = 1000000;
+    QRect covered;
+    bool uncovered = false;
+    QObject context;
 };
 
 // The reader's own view, drawn offscreen over a red sheet, as the overlay is
@@ -6804,6 +6849,257 @@ private slots:
                 }
     }
 
+    void scrolledPicturesJoinIntoThePage_data() {
+        QTest::addColumn<int>("index");
+        const auto fixtures = scrollFixtures();
+        for (int i = 0; i < fixtures.size(); ++i)
+            QTest::addRow("%d %s", i, qPrintable(fixtures.at(i).name)) << i;
+    }
+
+    // Every row of the page once, in its place, and nothing of the app.
+    void scrolledPicturesJoinIntoThePage() {
+        QFETCH(int, index);
+        const ScrollFixture fixture = scrollFixtures().at(index);
+        ScreenStitcher stitcher;
+        QCOMPARE(stitcher.add(fixture.view(0)), ScreenStitcher::First);
+        int y = 0;
+        while (y < fixture.end()) {
+            const int next = qMin(fixture.end(), y + fixture.step);
+            QCOMPARE(stitcher.add(fixture.view(next)), ScreenStitcher::Joined);
+            QCOMPARE(stitcher.shift(), next - y);
+            y = next;
+        }
+        QCOMPARE(stitcher.add(fixture.view(y)), ScreenStitcher::Still);
+        stitcher.finish();
+        const QRect area = stitcher.area();
+        QVERIFY2(area.left() <= fixture.column.left() && area.right() >= fixture.column.right(),
+                 qPrintable(QString("%1..%2").arg(area.left()).arg(area.right())));
+        QVERIFY2(area.top() <= fixture.header + 1 && (fixture.header == 0) == (area.top() == 0),
+                 qPrintable(QString::number(area.top())));
+        const bool footer = fixture.name.contains("footer");
+        const int last = fixture.page.height() - (footer ? 36 : 0);
+        QVERIFY2(std::abs(area.top() + stitcher.page().height() - last) <= (footer ? 12 : 0),
+                 qPrintable(QString::number(stitcher.page().height())));
+        const QImage page = stitcher.page().copy(QRect(QPoint(), stitcher.page().size()));
+        for (int row = qMax(fixture.header, area.top()); row < qMin(last, area.top() + page.height()); ++row)
+            for (int x = fixture.column.left(); x <= fixture.column.right(); ++x)
+                if (page.pixel(x - area.left(), row - area.top()) != fixture.page.pixel(x, row))
+                    QFAIL(qPrintable(QString("row %1 of the page is not itself, at %2").arg(row).arg(x)));
+    }
+
+    void scrolledPicturesAreNeverGuessedAt() {
+        using Move = ScreenStitcher::Move;
+        const ScrollFixture prose = scrollFixtures().first();
+        const QImage top = prose.view(0);
+        QCOMPARE(ScreenStitcher::between(top, prose.view(150)).rows, 150);
+        QCOMPARE(ScreenStitcher::between(prose.view(150), top).rows, -150);
+        QCOMPARE(ScreenStitcher::between(top, top).kind, Move::None);
+        // Nothing in common, or nothing there to tell by.
+        QCOMPARE(ScreenStitcher::between(top, prose.view(1500)).kind, Move::Unknown);
+        QImage blank(top.size(), QImage::Format_RGB32);
+        blank.fill(Qt::white);
+        QCOMPARE(ScreenStitcher::between(blank, blank).kind, Move::Unknown);
+        QCOMPARE(ScreenStitcher::between(top, blank).kind, Move::Unknown);
+        // Rows that are all the same could have gone any number of them, and
+        // rows that differ in their numbers couldn't.
+        auto rows = [&](int y, bool numbered) {
+            QImage image(top.size(), QImage::Format_RGB32);
+            image.fill(Qt::white);
+            QPainter painter(&image);
+            for (int row = y / 24; row * 24 < y + image.height(); ++row) {
+                painter.drawText(40, row * 24 - y + 16, "Copper kettle, in stock, second shelf");
+                painter.drawText(400, row * 24 - y + 16, numbered ? QString::number(row * 7919 % 10000) : QString("0000"));
+            }
+            return image;
+        };
+        QCOMPARE(ScreenStitcher::between(rows(0, false), rows(100, false)).kind, Move::Unknown);
+        QCOMPARE(ScreenStitcher::between(rows(0, true), rows(100, true)).rows, 100);
+        // A caret, or a clock, is not a page that moved.
+        QImage caret = top;
+        QPainter painter(&caret);
+        painter.fillRect(200, 300, 2, 16, Qt::black);
+        painter.end();
+        QCOMPARE(ScreenStitcher::between(top, caret).kind, Move::None);
+
+        // One that can't be placed adds nothing, and the next that can goes on.
+        ScreenStitcher stitcher;
+        stitcher.add(top);
+        QCOMPARE(stitcher.add(prose.view(1500)), ScreenStitcher::Uncertain);
+        QCOMPARE(stitcher.page().height(), 0);
+        QCOMPARE(stitcher.add(prose.view(200)), ScreenStitcher::Joined);
+        QCOMPARE(stitcher.add(prose.view(100)), ScreenStitcher::Uncertain);
+        QCOMPARE(stitcher.shift(), -100);
+        QCOMPARE(stitcher.position(), 200);
+    }
+
+    void pagesAreCutBetweenLines() {
+        const ScrollFixture fixture = scrollFixtures().first();
+        ScreenPage page;
+        page.append(fixture.page, 0, fixture.page.height());
+        QCOMPARE(page.size(), fixture.page.size());
+        QVERIFY(page.bytes() < fixture.page.sizeInBytes() / 4);
+        QCOMPARE(page.stripCount(), (fixture.page.height() + 255) / 256);
+        QCOMPARE(page.strip(1), fixture.page.copy(0, 256, fixture.page.width(), 256));
+        QCOMPARE(page.copy(QRect(33, 200, 300, 700)), fixture.page.copy(33, 200, 300, 700));
+        for (int from = 100; from < 3000; from += 311) {
+            const int cut = page.gap(from, from + 200);
+            QVERIFY(cut > from && cut < from + 200);
+            for (int x = 0; x < page.width() - 12; ++x)
+                QCOMPARE(fixture.page.pixel(x, cut), fixture.page.pixel(0, cut));
+        }
+    }
+
+    void scrollingTakesTheWholePageAndGoesBack_data() {
+        QTest::addColumn<int>("from");
+        QTest::addColumn<int>("notch");
+        QTest::addColumn<bool>("covered");
+        QTest::newRow("from the top") << 0 << 57 << false;
+        QTest::newRow("from the middle") << 1231 << 57 << false;
+        QTest::newRow("from the end") << 100000 << 57 << true;
+        QTest::newRow("turned the other way round") << 700 << -57 << false;
+        QTest::newRow("a coarse wheel") << 900 << 180 << true;
+    }
+
+    void scrollingTakesTheWholePageAndGoesBack() {
+        QFETCH(int, from);
+        QFETCH(int, notch);
+        QFETCH(bool, covered);
+        // With blanks, a header and a scroll bar.
+        const auto fixtures = scrollFixtures();
+        const ScrollFixture fixture = *std::find_if(fixtures.cbegin(), fixtures.cend(), [](const ScrollFixture &f) {
+            return f.header && f.name.contains("blanks") && !f.name.contains("footer") && f.name.contains("scrollbar");
+        });
+        FakePlace place(fixture, qMin(from, fixture.end()));
+        const int found = place.y;
+        place.notch = notch;
+        if (covered)
+            place.covered = QRect(200, ScrollFixture::ViewHeight - 60, 300, 46);
+        ScreenScroll scroll(&place);
+        scroll.hurryForTests(15);
+        QSignalSpy finished(&scroll, &ScreenScroll::finished);
+        scroll.start(covered ? 66 : 0, {});
+        QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, 40000);
+        QCOMPARE(finished.first().first().value<ScreenScroll::End>(), ScreenScroll::Bottom);
+        QVERIFY(scroll.fromTop());
+        QVERIFY(scroll.restored());
+        QVERIFY2(std::abs(place.y - found) <= std::abs(notch) / 2, qPrintable(QString("%1 from %2").arg(place.y).arg(found)));
+        const QRect area = scroll.area();
+        QCOMPARE(area.top() + scroll.page().height(), fixture.page.height());
+        const QImage page = scroll.page().copy(QRect(QPoint(), scroll.page().size()));
+        for (int row = fixture.header; row < fixture.page.height(); ++row)
+            for (int x = fixture.column.left(); x <= fixture.column.right(); x += 3)
+                if (page.pixel(x - area.left(), row - area.top()) != fixture.page.pixel(x, row))
+                    QFAIL(qPrintable(QString("row %1 of the page is not itself, at %2").arg(row).arg(x)));
+    }
+
+    void scrollingStopsWhereItShould() {
+        const ScrollFixture fixture = scrollFixtures().first();
+        auto run = [&](FakePlace &place, const ScreenScroll::Limits &limits, int askAfter = -1) {
+            ScreenScroll scroll(&place);
+            scroll.hurryForTests(15);
+            QSignalSpy finished(&scroll, &ScreenScroll::finished);
+            int grown = 0;
+            connect(&scroll, &ScreenScroll::grown, &scroll, [&] {
+                if (++grown == askAfter)
+                    scroll.readNow();
+            });
+            scroll.start(0, limits);
+            if (!QTest::qWaitFor([&] { return finished.count() == 1; }, 30000))
+                return std::tuple(-1, 0, false);
+            return std::tuple(int(finished.first().first().value<ScreenScroll::End>()), scroll.page().height(), scroll.restored());
+        };
+        // It doesn't scroll: what shows is what there is.
+        FakePlace fixed(fixture);
+        fixed.notch = 0;
+        QCOMPARE(run(fixed, {}), std::tuple(int(ScreenScroll::Unmoved), int(ScrollFixture::ViewHeight), true));
+        // As many screens as are allowed, and back.
+        FakePlace endless(fixture);
+        const auto [limited, some, back] = run(endless, {2, 60000, 1 << 30});
+        QCOMPARE(limited, int(ScreenScroll::Limit));
+        QVERIFY(some >= 2 * ScrollFixture::ViewHeight && some < 4 * ScrollFixture::ViewHeight && back);
+        QCOMPARE(endless.y, 0);
+        // Enter: what there is, and back to where it was, further down.
+        FakePlace asked(fixture, 2000);
+        const auto [why, taken, again] = run(asked, {}, 2);
+        QCOMPARE(why, int(ScreenScroll::Asked));
+        QVERIFY(taken < 2000 && again);
+        QVERIFY(std::abs(asked.y - 2000) <= 28);
+        // Another window came: nothing more is turned, not even back.
+        FakePlace gone(fixture);
+        gone.mostTurns = 6;
+        const auto [stopped, until, left] = run(gone, {});
+        QCOMPARE(stopped, int(ScreenScroll::Stopped));
+        QVERIFY(until > ScrollFixture::ViewHeight && !left);
+        QCOMPARE(gone.turns, 7);
+        // A stretch with nothing on it, taller than the window.
+        ScrollFixture bare = fixture;
+        QPainter painter(&bare.page);
+        painter.fillRect(0, 1500, bare.page.width(), 900, Qt::white);
+        painter.end();
+        bare.view = [page = bare.page](int y) { return page.copy(0, y, ScrollFixture::ViewWidth, ScrollFixture::ViewHeight); };
+        FakePlace lost(bare);
+        const auto [unsure, known, found] = run(lost, {});
+        QCOMPARE(unsure, int(ScreenScroll::Lost));
+        QVERIFY(known > 1400 && known <= 2400 && found);
+        QCOMPARE(lost.y, 0);
+
+        // Esc: not one turn more, and not a word.
+        FakePlace place(fixture);
+        ScreenScroll scroll(&place);
+        scroll.hurryForTests(15);
+        QSignalSpy finished(&scroll, &ScreenScroll::finished);
+        scroll.start(0, {});
+        QTRY_VERIFY_WITH_TIMEOUT(place.turns >= 4, 10000);
+        scroll.cancel();
+        const int turns = place.turns;
+        QTest::qWait(500);
+        QCOMPARE(place.turns, turns);
+        QCOMPARE(finished.count(), 0);
+    }
+
+    void scrolledTextIsOneText() {
+        auto line = [](int block, int paragraph, int number, double y, const QString &text) {
+            QList<RecognisedWord> words;
+            double x = 40;
+            for (const QString &word : text.split(' ')) {
+                words << RecognisedWord{word, QRectF(x, y, word.size() * 9.0, 18), 95, block, paragraph, number};
+                x += (word.size() + 1) * 9.0;
+            }
+            return words;
+        };
+        // Cut between two lines of a paragraph, whose numbers start again.
+        const auto joined = ScreenText::joined({line(1, 1, 1, 100, "The rain stopped just before the dawn and then the") ,
+                                                line(1, 1, 1, 126, "Omarchy train crossed the river.") + line(1, 2, 1, 200, "Lunch is at noon.")});
+        const ScreenText text = ScreenText::fromWords(joined);
+        QCOMPARE(text.book()->chapters.first().paragraphs.size(), 2);
+        QCOMPARE(text.book()->chapters.first().paragraphs.first().text,
+                 QString("The rain stopped just before the dawn and then the Omarchy train crossed the river."));
+
+        // Five sheets of 1100 rows: their header is read once, their numbers
+        // never, and a sentence goes on from one sheet to the next.
+        QList<QList<RecognisedWord>> sheets;
+        for (int sheet = 0; sheet < 5; ++sheet) {
+            const double top = sheet * 1100;
+            sheets << line(1, 1, 1, top + 30, "Annual report of the harbour")
+                          + line(2, 1, 1, top + 200, QString("Sheet %1 opens with a line that fills its width").arg(QChar('A' + sheet)))
+                          + line(2, 2, 1, top + 900, "and then it ends with a line that also fills it")
+                          + line(3, 1, 1, top + 1050, QString::number(sheet + 1));
+        }
+        QList<RecognisedWord> second = line(2, 1, 1, 1100 + 200, "which goes on here to the end of its sentence.");
+        sheets[1] = line(1, 1, 1, 1100 + 30, "Annual report of the harbour") + second + line(3, 1, 1, 1100 + 1050, "2");
+        const auto words = ScreenText::withoutSheets(ScreenText::joined(sheets), 1);
+        QStringList paragraphs;
+        const ScreenText report = ScreenText::fromWords(words);
+        for (const Paragraph &paragraph : report.book()->chapters.first().paragraphs)
+            paragraphs << paragraph.text;
+        QCOMPARE(paragraphs.filter("Annual report").size(), 1);
+        QVERIFY2(!paragraphs.contains("1") && !paragraphs.contains("4"), qPrintable(paragraphs.join('/')));
+        QCOMPARE(paragraphs.filter("fills it which goes on here").size(), 1);
+        // The same line three times at uneven places is what the page says.
+        const auto refrain = line(1, 1, 1, 0, "Sing it again") + line(2, 1, 1, 700, "Sing it again") + line(3, 1, 1, 1900, "Sing it again");
+        QCOMPARE(ScreenText::withoutSheets(refrain, 1).size(), 9);
+    }
+
     void screenSessionsKeepToAPrivateDirectoryInMemory() {
         QTemporaryDir runtime("/dev/shm/omareader-tests-XXXXXX");
         if (!runtime.isValid() || !ScreenSession::isPrivate(runtime.path()))
@@ -6915,6 +7211,37 @@ private slots:
     }
 
     // Everything a reading touches, with a phrase to look for afterwards.
+    // A long page's speech is hours of it: what is far away is forgotten,
+    // and said again when it is asked for.
+    void sessionSynthesizerForgetsWhatIsFarAway() {
+        auto owned = std::make_unique<ToneSynthesizer>();
+        SessionSynthesizer synth(std::move(owned));
+        QList<int> ready;
+        connect(&synth, &Synthesizer::sentenceReady, &synth, [&](int id, const SpokenSentence &sentence) {
+            QVERIFY(!sentence.audio.samples.isEmpty());
+            ready << id;
+        });
+        QSignalSpy finished(&synth, &Synthesizer::finished);
+        QList<Synthesizer::Line> lines;
+        for (int i = 0; i < 30; ++i)
+            lines.append({i, QString("Sentence number %1.").arg(i)});
+        QVERIFY(synth.start({}, lines.mid(0, 1)));
+        QTRY_COMPARE(finished.count(), 1);
+        const qint64 one = synth.bytes();
+        QVERIFY(one > 0);
+        synth.setMostBytesForTests(one * 6);
+        QVERIFY(synth.start({}, lines));
+        QTRY_COMPARE(finished.count(), 2);
+        QCOMPARE(ready.size(), 31);
+        QVERIFY2(synth.bytes() <= one * 7, qPrintable(QString("%1 of %2").arg(synth.bytes()).arg(one)));
+        // Back at the start, which has gone from memory.
+        ready.clear();
+        QVERIFY(synth.start({}, lines.mid(0, 4)));
+        QTRY_COMPARE(finished.count(), 3);
+        QCOMPARE(ready, (QList<int>{0, 1, 2, 3}));
+        QVERIFY(synth.bytes() <= one * 7);
+    }
+
     void screenReadingLeavesNoTrace_data() {
         QTest::addColumn<QByteArray>("line");
         QTest::addColumn<bool>("early");
@@ -7223,6 +7550,163 @@ private slots:
         QCOMPARE(closed.size(), 1);
         QCOMPARE(window.grab("screen-closed").pixelColor(400, 200), QColor(Qt::red));
         QSettings().remove("voice");
+    }
+
+    // A whole page, from the region to the word lit on it, in the window it
+    // is drawn in: pages of the app before it, then of the page as it reads.
+    void wholePagesAreReadAndFollowed() {
+        QTemporaryDir tools, runtime("/dev/shm/omareader-tests-XXXXXX");
+        ScreenSession::Problem problem;
+        auto session = ScreenSession::open(&problem, runtime.path());
+        if (!session || !PdfOcr::installedLanguages(PdfOcr::tesseract()).contains("eng"))
+            QSKIP("There is no directory in memory, or no tesseract, to test with.");
+        fakeKoko(tools);
+        const auto fixtures = scrollFixtures();
+        // A toolbar, a side panel and a scroll bar, in dark.
+        const ScrollFixture fixture = *std::find_if(fixtures.cbegin(), fixtures.cend(), [](const ScrollFixture &f) {
+            return f.name.startsWith("dark 16") && f.name.contains("header 3") && !f.name.contains("side 0") && !f.name.contains("footer")
+                   && !f.name.contains("table") && !f.name.contains("pictures");
+        });
+        // An output of 760 x 720 with the app at 20,40 on it.
+        int y = 700;
+        auto show = [&] {
+            QImage screen(760, 720, QImage::Format_RGB888);
+            screen.fill(QColor("#dfe6e9"));
+            QPainter painter(&screen);
+            painter.drawImage(20, 40, fixture.view(y));
+            painter.end();
+            QSaveFile file(tools.filePath("screen.ppm"));
+            QVERIFY(file.open(QIODevice::WriteOnly) && screen.save(&file, "PPM") && file.commit());
+        };
+        show();
+        for (const auto &[name, script] : QList<std::pair<QString, QByteArray>>{
+                 {"grim", "#!/bin/sh\ncat '" + tools.filePath("screen.ppm").toUtf8() + "'\n"}, {"slurp", "#!/bin/sh\nexit 1\n"}}) {
+            write(tools.filePath(name), script);
+            QFile::setPermissions(tools.filePath(name), QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+        }
+        const PathPrefix path(tools.path());
+        QSettings().setValue("voice/koko", tools.filePath("koko"));
+        QSettings().setValue("voice/models", tools.path());
+        FakeDesk desk;
+        desk.list = {{"FAKE-1", QRect(0, 0, 760, 720)}};
+        desk.scroll = [&](int notches) {
+            y = qBound(0, y + notches * 60, fixture.end());
+            show();
+        };
+        QDir(tools.path()).mkpath("theme");
+        write(tools.filePath("theme/colors.toml"), "accent = \"#1e66f5\"\n");
+        Theme theme(tools.path());
+        ScreenReader reader(session->directory(), &desk, &theme);
+        ScreenWindow window(&reader, &theme, {760, 720});
+        QVERIFY(window.view && QTest::qWaitForWindowExposed(&window.window));
+        reader.keepQuietForTests();
+        const QRect region(20, 40, ScrollFixture::ViewWidth, ScrollFixture::ViewHeight);
+
+        // First what shows, and from there the whole page with W.
+        reader.begin(region);
+        QTRY_VERIFY_WITH_TIMEOUT(!reader.text().isEmpty(), 15000);
+        QVERIFY(!reader.whole());
+        QVERIFY(desk.turned.isEmpty());
+        QTest::keyClick(&window.window, Qt::Key_W);
+        QCOMPARE(reader.state(), ScreenReader::Capturing);
+        QVERIFY(reader.text().isEmpty());
+        // While it is taken the page is left as it is, with the bar beside it.
+        const QImage taking = window.grab("whole-taking");
+        QCOMPARE(taking.pixelColor(400, 300), QColor(Qt::red));
+        QVERIFY(window.view->findChild<QQuickItem *>("screenBar")->isVisible());
+        QVERIFY(window.view->findChild<QQuickItem *>("screenBar")->y() >= region.bottom());
+        QCOMPARE(window.view->property("blocked").toList().first().toRectF(), QRectF(0, 0, 760, 720));
+        QTRY_VERIFY_WITH_TIMEOUT(!reader.text().isEmpty(), 60000);
+        QVERIFY(reader.whole());
+        QCOMPARE(reader.notice(), QString());
+        QVERIFY(std::abs(y - 700) <= 30);
+        // Below the letters in the toolbar, at least.
+        QVERIFY2(reader.region().top() >= 40 + 34 && reader.region().left() >= 20,
+                 qPrintable(QString("%1,%2 %3").arg(reader.region().left()).arg(reader.region().top()).arg(fixture.name)));
+        // Every numbered line, once and in order.
+        QString said;
+        for (const Paragraph &paragraph : reader.text().book()->chapters.first().paragraphs)
+            said += paragraph.text + ' ';
+        QList<int> numbers;
+        static const QRegularExpression number(R"(\b(\d{1,3})\b)");
+        for (auto it = number.globalMatch(said); it.hasNext();)
+            numbers << it.next().captured(1).toInt();
+        QVERIFY(numbers.size() > 80);
+        QVERIFY2(std::is_sorted(numbers.cbegin(), numbers.cend()), qPrintable(said.left(2000)));
+        QVERIFY(!said.contains("Fixture") && !said.contains("Tools"));
+
+        // The page is drawn as it was, with the word lit where it is, and
+        // moves along with the reading.
+        auto *pages = window.view->findChild<QQuickItem *>("screenPages");
+        const QColor accent("#1e66f5");
+        const int left = int(reader.region().left()), top = int(reader.region().top());
+        for (const int sentence : {0, reader.text().book()->sentenceCount() - 1}) {
+            reader.narrator()->showForTests(Narrator::Paused, sentence, 0);
+            QTRY_COMPARE(pages->property("contentY").toDouble(), pages->property("target").toDouble());
+            const int down = int(pages->property("contentY").toDouble());
+            const QImage image = window.grab(sentence ? "whole-end" : "whole-start");
+            QRect lit;
+            int wrong = 0;
+            QList<QRect> tints;
+            for (const QVariant &part : reader.sentence())
+                tints << part.toMap().value("rect").toRectF().toRect().translated(0, top - down);
+            const QImage page = reader.scroll().page().copy(QRect(QPoint(), reader.scroll().page().size()));
+            for (int row = top + 4; row < top + 540; ++row)
+                for (int x = left + 4; x < left + page.width() - 12; ++x) {
+                    const QColor c = image.pixelColor(x, row);
+                    if (c == accent)
+                        lit |= QRect(x, row, 1, 1);
+                    else if (std::none_of(tints.cbegin(), tints.cend(), [&](const QRect &r) { return r.contains(x, row); }))
+                        wrong += c != page.pixelColor(x - left, row - top + down);
+                }
+            QCOMPARE(wrong, 0);
+            QCOMPARE(lit, reader.word().first().toMap().value("rect").toRectF().toRect().translated(0, top - down));
+            QCOMPARE(down > 0, sentence > 0);
+        }
+        // The listener's own wheel looks elsewhere, and the next sentence
+        // out of sight doesn't take them away from it.
+        const double here = pages->property("contentY").toDouble();
+        QTest::keyClick(&window.window, Qt::Key_PageUp);
+        QTest::keyClick(&window.window, Qt::Key_PageUp);
+        const double away = pages->property("contentY").toDouble();
+        QVERIFY(away < here - 500);
+        reader.narrator()->showForTests(Narrator::Paused, reader.text().book()->sentenceCount() - 1, 1);
+        QTest::qWait(350);
+        QCOMPARE(pages->property("contentY").toDouble(), away);
+        QTest::keyClick(&window.window, Qt::Key_Escape);
+        QCOMPARE(reader.state(), ScreenReader::Closed);
+        QVERIFY(reader.scroll().page().isEmpty());
+        QVERIFY(QDir(session->directory()).isEmpty());
+
+        // Nothing is turned over a terminal, or where there is no window.
+        for (const auto &[target, words] : QList<std::pair<ScreenDesk::Target, QString>>{
+                 {{"foot", true}, "terminal"}, {{"", false}, "no window"}}) {
+            desk.target = target;
+            desk.turned.clear();
+            ScreenReader refused(session->directory(), &desk, &theme);
+            refused.begin(region, true);
+            QCOMPARE(refused.state(), ScreenReader::Failed);
+            QVERIFY2(refused.message().contains(words), qPrintable(refused.message()));
+            QVERIFY(desk.turned.isEmpty());
+        }
+        // Another window comes up while it is taken: nothing more is turned,
+        // and what there is of the page is read, and said to be short.
+        desk.target = {"window", false};
+        y = 0;
+        show();
+        desk.turned.clear();
+        desk.scroll = [&](int notches) {
+            y = qBound(0, y + notches * 60, fixture.end());
+            show();
+            if (desk.turned.size() == 5)
+                desk.target.id = "another";
+        };
+        ScreenReader stopped(session->directory(), &desk, &theme);
+        stopped.keepQuietForTests();
+        stopped.begin(region, true);
+        QTRY_VERIFY_WITH_TIMEOUT(!stopped.text().isEmpty(), 30000);
+        QCOMPARE(desk.turned.size(), 5);
+        QVERIFY(stopped.notice().contains("changed"));
     }
 
     void screenProblemsAreShownInACard() {

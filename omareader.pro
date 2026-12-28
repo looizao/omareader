@@ -51,9 +51,13 @@ HEADERS += \
     src/screenapp.h \
     src/screencapture.h \
     src/screenimage.h \
+    src/screenpage.h \
     src/screenreader.h \
+    src/screenrecogniser.h \
+    src/screenscroll.h \
     src/screensession.h \
     src/screentext.h \
+    src/screenwheel.h \
     src/secrets.h \
     src/speech.h \
     src/stats.h \
@@ -99,9 +103,13 @@ SOURCES += \
     src/screenapp.cpp \
     src/screencapture.cpp \
     src/screenimage.cpp \
+    src/screenpage.cpp \
     src/screenreader.cpp \
+    src/screenrecogniser.cpp \
+    src/screenscroll.cpp \
     src/screensession.cpp \
     src/screentext.cpp \
+    src/screenwheel.cpp \
     src/speech.cpp \
     src/stats.cpp \
     src/synthesizer.cpp \
@@ -130,3 +138,5 @@ PKGCONFIG += libsecret-1
 
 # Opus keeps the audio of sentences already heard small on disk.
 PKGCONFIG += opus
+
+include(src/protocols/protocols.pri)

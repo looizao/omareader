@@ -230,9 +230,15 @@ public:
     // How many sentences the voice may still have to say before the one
     // wanted; further off, it starts again from there.
     static constexpr int Reach = 2;
+    // About a quarter of an hour of speech. Past it, what is furthest from the place
+    // being heard is forgotten, and said again if it is wanted.
+    static constexpr qint64 MostBytes = 96ll << 20;
+    qint64 bytes() const { return m_bytes; }
+    void setMostBytesForTests(qint64 bytes) { m_mostBytes = bytes; }
 
 private:
     void deliver();
+    void forgetFarthest();
     // Moves on from a line the voice reported on, whether or not it is
     // wanted now.
     void reported(int id);
@@ -240,6 +246,9 @@ private:
     std::unique_ptr<Synthesizer> m_voice;
     QHash<int, SpokenSentence> m_spoken;
     QHash<int, QString> m_failed;
+    qint64 m_bytes = 0;
+    qint64 m_mostBytes = MostBytes;
+    int m_near = 0;       // the last sentence delivered
     QList<int> m_wanted;  // still to deliver, in order
     QList<int> m_coming;  // what the voice has still to say, in order
     bool m_voiceEnded = true;
