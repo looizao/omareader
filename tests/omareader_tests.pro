@@ -5,8 +5,8 @@ TEMPLATE = app
 
 INCLUDEPATH += ../src
 
-HEADERS += $$files(../src/*.h) fixtures.h
-SOURCES += omareader_tests.cpp fixtures.cpp $$files(../src/*.cpp)
+HEADERS += $$files(../src/*.h) fixtures.h screenfixtures.h
+SOURCES += omareader_tests.cpp fixtures.cpp screenfixtures.cpp $$files(../src/*.cpp)
 SOURCES -= ../src/main.cpp
 RESOURCES += ../src/resources.qrc
 LIBS += -lz

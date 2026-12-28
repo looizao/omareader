@@ -1,5 +1,7 @@
 #include "kokoro.h"
 
+#include "screensession.h"
+
 #include <QCoreApplication>
 #include <QDir>
 #include <QFile>
@@ -143,7 +145,8 @@ KokoroRunner::KokoroRunner(QObject *parent) : QObject(parent) {
         emit finished(ok, ok ? QString()
                              : tr("Kokoros stopped unexpectedly (exit code %1). %2")
                                    .arg(code)
-                                   .arg(m_recentErrors.join(' ').trimmed()));
+                                   .arg(m_recentErrors.join(' ').trimmed())
+                                   .trimmed());
     });
     connect(&m_process, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
         if (error == QProcess::FailedToStart && !m_stopping)
@@ -177,7 +180,9 @@ bool KokoroRunner::start(const Options &options, const QList<Line> &lines) {
     }
 
     // Audio lands in a private temporary directory that goes away with the run.
-    m_directory = std::make_unique<QTemporaryDir>(QDir::tempPath() + "/omareader-XXXXXX");
+    m_private = !options.privateDirectory.isEmpty();
+    m_directory = std::make_unique<QTemporaryDir>(
+        m_private ? options.privateDirectory + "/voice-XXXXXX" : QDir::tempPath() + "/omareader-XXXXXX");
     if (!m_directory->isValid()) {
         emit finished(false, tr("Could not create a temporary directory for the voice's audio."));
         return false;
@@ -205,10 +210,16 @@ bool KokoroRunner::start(const Options &options, const QList<Line> &lines) {
 
     m_held = false;
     m_process.setWorkingDirectory(m_directory->path());
-    if (options.background)
+    QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
+    if (m_private) {
+        environment.insert("TMPDIR", m_directory->path());
+        m_process.setChildProcessModifier(ScreenProcess::tied());
+    } else if (options.background) {
         m_process.setChildProcessModifier([] { (void)::nice(10); });
-    else
+    } else {
         m_process.setChildProcessModifier({});
+    }
+    m_process.setProcessEnvironment(environment);
     m_process.start(options.setup.binary,
                     arguments(options, input.fileName(), m_directory->filePath("s_{line}.wav")));
     return true;
@@ -276,10 +287,10 @@ void KokoroRunner::handleLine(const QString &rawLine) {
     if (failedMatch.hasMatch()) {
         const int lineNumber = failedMatch.captured(1).toInt() - 1; // Kokoros counts from 1 here
         if (lineNumber >= 0 && lineNumber < m_ids.size())
-            emit sentenceFailed(m_ids.at(lineNumber), failedMatch.captured(2));
+            emit sentenceFailed(m_ids.at(lineNumber), m_private ? QString() : failedMatch.captured(2));
         return;
     }
-    if (line.contains("error", Qt::CaseInsensitive) || line.contains("panicked")) {
+    if (!m_private && (line.contains("error", Qt::CaseInsensitive) || line.contains("panicked"))) {
         m_recentErrors.append(line.right(300));
         if (m_recentErrors.size() > 3)
             m_recentErrors.removeFirst();

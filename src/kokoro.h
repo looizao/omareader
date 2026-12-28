@@ -64,6 +64,11 @@ public:
         // second voice reading a book's dialogue reads in the narration's
         // language, whatever language that voice was made for.
         QString language = QString();
+        // For text that may not leave a private session, such as what is on
+        // the screen: the directory its files go in, and nowhere else. Its
+        // errors then never repeat what Kokoros printed, which can quote the
+        // text, and it ends when this process does. Empty for books.
+        QString privateDirectory = QString();
     };
 
     explicit KokoroRunner(QObject *parent = nullptr);
@@ -95,6 +100,7 @@ private:
     QStringList m_recentErrors;
     bool m_held = false;
     bool m_stopping = false;
+    bool m_private = false;
     // Counts runs, so what an old process reports after a consumer started
     // a new one from inside one of its signals is never taken for the new
     // run's.

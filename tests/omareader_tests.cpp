@@ -29,6 +29,7 @@
 #include <QTextDocument>
 #include <QPainter>
 #include <QPdfWriter>
+#include <QScopeGuard>
 #include <QSettings>
 #include <QSignalSpy>
 #include <QStandardPaths>
@@ -41,6 +42,11 @@
 #include <QtConcurrent>
 #include <QtTest>
 #include <zlib.h>
+
+#include <csignal>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 #include "annotations.h"
 #include "article.h"
@@ -72,6 +78,11 @@
 #include "qwen.h"
 #include "reader.h"
 #include "rsvp.h"
+#include "screenfixtures.h"
+#include "screenimage.h"
+#include "screenreader.h"
+#include "screensession.h"
+#include "screentext.h"
 #include "speech.h"
 #include "stats.h"
 #include "synthesizer.h"
@@ -294,6 +305,77 @@ static QRect brightBoxInCircle(const QImage &image, const QRect &area, int thres
             if (QLineF(centre, QPointF(x + 0.5, y + 0.5)).length() <= radius && qGray(image.pixel(x, y)) > threshold)
                 box |= QRect(x, y, 1, 1);
     return box;
+}
+
+// A desktop for the screen reader to read, with these outputs and no mouse.
+class FakeDesk : public ScreenDesk {
+public:
+    QList<Output> outputs() const override { return list; }
+    void hidePointer(const std::function<void()> &done) override {
+        hidden = true;
+        done();
+    }
+    void showPointer() override { hidden = false; }
+    QList<Output> list{{"FAKE-1", QRect(100, 50, 800, 600)}};
+    bool hidden = false;
+};
+
+// The reader's own view, drawn offscreen over a red sheet, as the overlay is
+// drawn over the desktop.
+class ScreenWindow {
+public:
+    ScreenWindow(ScreenReader *reader, Theme *theme, QSize size) {
+        qmlRegisterType<ScreenImage>("Omareader", 1, 0, "ScreenImage");
+        qmlRegisterUncreatableType<ScreenReader>("Omareader", 1, 0, "ScreenReader", "");
+        engine.rootContext()->setContextProperty("theme", theme);
+        engine.rootContext()->setContextProperty("screenReader", reader);
+        QQmlComponent component(&engine, QUrl("qrc:/ScreenView.qml"));
+        view.reset(qobject_cast<QQuickItem *>(component.create()));
+        if (!view)
+            qWarning() << component.errorString();
+        window.setColor(Qt::red);
+        window.resize(size);
+        if (view) {
+            view->setParentItem(window.contentItem());
+            view->setSize(size);
+            view->setFocus(true);
+        }
+        window.show();
+    }
+    QImage grab(const QString &name) {
+        QTest::qWait(150);
+        const QImage image = window.grabWindow();
+        const QString folder = qEnvironmentVariable("OMAREADER_SCREENSHOTS");
+        if (!folder.isEmpty()) {
+            QDir().mkpath(folder);
+            image.save(folder + "/" + name + ".png");
+        }
+        return image;
+    }
+    QQmlEngine engine;
+    QQuickWindow window;
+    std::unique_ptr<QQuickItem> view;
+};
+
+// Each file under folder that has text in it, however it is written.
+static QStringList filesHolding(const QString &folder, const QByteArray &text) {
+    QStringList found;
+    QDirIterator it(folder, QDir::Files | QDir::Hidden, QDirIterator::Subdirectories);
+    while (it.hasNext()) {
+        QFile file(it.next());
+        if (file.open(QIODevice::ReadOnly) && file.readAll().toLower().contains(text.toLower()))
+            found << file.fileName();
+    }
+    return found;
+}
+
+// A row of Tesseract's TSV for a word.
+static QByteArray tsvWord(int block, int paragraph, int line, int word, const QRect &box, const QByteArray &text,
+                          int confidence = 95) {
+    QByteArrayList cells{"5", "1"};
+    for (const int n : {block, paragraph, line, word, box.x(), box.y(), box.width(), box.height(), confidence})
+        cells << QByteArray::number(n);
+    return (cells << text).join('\t') + "\n";
 }
 
 // How many pixels in area are light, as text is on the dark theme.
@@ -6576,6 +6658,619 @@ private slots:
         QTRY_VERIFY(reader.hasBook());
         QCOMPARE(reader.sentence(), saved);
         QCOMPARE(library.entry(path).source, QString("https://www.fieldjournal.example/2026/terns"));
+    }
+
+    // Reading the screen.
+
+    void screenRegionsAreFoundOnTheirOutput() {
+        QCOMPARE(ScreenGeometry::parse("-1500,40 600x20\n"), QRect(-1500, 40, 600, 20));
+        for (const char *bad : {"", "12,13", "1,2 0x5", "monitor:eDP-1", "1,2 3x4 5"})
+            QVERIFY2(!ScreenGeometry::parse(bad).isValid(), bad);
+
+        // One at a negative origin, 1280 x 720 at 1.5x, one at 0,0, and one
+        // turned on its side.
+        const QList<QRect> outputs{{-1280, -200, 1280, 720}, {0, 0, 1920, 1080}, {1920, 0, 1080, 1920}};
+        QCOMPARE(ScreenGeometry::outputFor({-1000, 0, 500, 300}, outputs), 0);
+        QCOMPARE(ScreenGeometry::outputFor({0, 0, 1920, 1080}, outputs), 1);
+        QCOMPARE(ScreenGeometry::outputFor({2000, 1500, 10, 10}, outputs), 2);
+        QCOMPARE(ScreenGeometry::outputFor({-10, 10, 100, 100}, outputs), int(ScreenGeometry::Several));
+        QCOMPARE(ScreenGeometry::outputFor({-1, 10, 100, 100}, outputs), 1); // a rounding, not a second output
+        QCOMPARE(ScreenGeometry::outputFor({5000, 0, 10, 10}, outputs), int(ScreenGeometry::Nowhere));
+
+        QCOMPARE(ScreenGeometry::toPixels({-1000, 0, 500, 300}, outputs.at(0), {1920, 1080}), QRect(420, 300, 750, 450));
+        // Between pixels, every pixel it touches; past the edge, up to it.
+        QCOMPARE(ScreenGeometry::toPixels({-1279, -199, 3, 3}, outputs.at(0), {1920, 1080}), QRect(1, 1, 5, 5));
+        QCOMPARE(ScreenGeometry::toPixels({1900, 1000, 500, 500}, outputs.at(1), {1920, 1080}), QRect(1900, 1000, 20, 80));
+        for (const QRect &output : outputs)
+            for (const double scale : {1.0, 1.25, 1.5, 2.0}) {
+                const QSize image(qRound(output.width() * scale), qRound(output.height() * scale));
+                const QRect region(output.x() + 101, output.y() + 67, 333, 211);
+                const QRectF back = ScreenGeometry::toLogical(ScreenGeometry::toPixels(region, output, image), output, image)
+                                        .translated(output.topLeft());
+                QVERIFY(std::abs(back.left() - region.left()) < 1 && std::abs(back.top() - region.top()) < 1
+                        && std::abs(back.right() - (region.x() + region.width())) < 1
+                        && std::abs(back.bottom() - (region.y() + region.height())) < 1);
+            }
+    }
+
+    void screenWordsKeepTheirPlaces() {
+        ScreenText::Prepared prepared;
+        prepared.scale = 2;
+        prepared.margin = 16;
+        // "The exam-/ple said the rain" and, further down, "the end."
+        const QByteArray tsv = "level\tpage\n" + tsvWord(1, 1, 1, 1, {36, 36, 40, 20}, "The")
+                               + tsvWord(1, 1, 1, 2, {86, 32, 60, 24}, "exam-") + tsvWord(1, 1, 1, 3, {400, 32, 8, 24}, "|", 20)
+                               + tsvWord(1, 1, 2, 1, {36, 72, 30, 24}, "ple") + tsvWord(1, 1, 2, 2, {76, 72, 50, 24}, "said")
+                               + tsvWord(1, 1, 2, 3, {136, 72, 40, 24}, "the") + tsvWord(1, 1, 2, 4, {186, 72, 50, 24}, "rain")
+                               + tsvWord(2, 1, 1, 1, {36, 200, 40, 24}, "the") + tsvWord(2, 1, 1, 2, {86, 200, 50, 24}, "end.");
+        const ScreenText text = ScreenText::fromWords(ScreenText::parse(tsv, prepared));
+        const auto book = text.book();
+        QCOMPARE(book->chapters.size(), 1);
+        QCOMPARE(book->chapters.at(0).paragraphs.size(), 2);
+        QCOMPARE(book->chapters.at(0).paragraphs.at(0).text, QString("The example said the rain"));
+        QCOMPARE(book->sentenceWords(0), QStringList({"The", "example", "said", "the", "rain"}));
+
+        auto boxes = [&](int sentence, int word) {
+            const Sentence &s = book->sentences.at(sentence);
+            const WordSpan &w = s.words.at(word);
+            return text.wordBoxes(s.paragraph, w.start, w.start + w.length);
+        };
+        QCOMPARE(boxes(0, 0), QList<QRectF>{QRectF(10, 8, 20, 12)}); // as tall as its line
+        // A word split across lines is lit in both places.
+        QCOMPARE(boxes(0, 1), (QList<QRectF>{QRectF(35, 8, 30, 12), QRectF(10, 28, 15, 12)}));
+        // The same word twice, each where it is.
+        QCOMPARE(boxes(0, 3), QList<QRectF>{QRectF(60, 28, 20, 12)});
+        QCOMPARE(boxes(1, 0), QList<QRectF>{QRectF(10, 92, 20, 12)});
+        const Sentence &first = book->sentences.at(0);
+        QCOMPARE(text.lineBoxes(0, first.start, first.end),
+                 (QList<QRectF>{QRectF(10, 8, 55, 12), QRectF(10, 28, 100, 12)}));
+
+        // A bar before an ordinary word is the word I; in a table it isn't.
+        auto read = [&](const QList<QByteArray> &words) {
+            QByteArray row;
+            for (int i = 0; i < words.size(); ++i)
+                row += tsvWord(1, 1, 1, i + 1, {20 + i * 60, 20, 50, 24}, words.at(i), words.at(i) == "|" ? 40 : 95);
+            const ScreenText t = ScreenText::fromWords(ScreenText::parse(row, prepared));
+            return t.isEmpty() ? QString() : t.book()->chapters.at(0).paragraphs.at(0).text;
+        };
+        QCOMPARE(read({"|", "will", "go"}), QString("I will go"));
+        QCOMPARE(read({"name", "|", "size", "|", "date"}), QString("name size date"));
+        // Accents, whichever way they were spelt, and ligatures.
+        QCOMPARE(read({"cafe\u0301", "\uFB01m"}), QString::fromUtf8("caf\u00E9 fim"));
+        QVERIFY(ScreenText::fromWords({}).isEmpty());
+    }
+
+    // The rules for books that leave links and citations unread must not eat
+    // into what a terminal shows.
+    void screenTerminalTextIsReadWhole() {
+        ScreenText::Prepared prepared;
+        auto read = [&](const QStringList &words) {
+            QByteArray row;
+            for (int i = 0; i < words.size(); ++i)
+                row += tsvWord(1, 1, 1, i + 1, {20 + i * 60, 20, 50, 24}, words.at(i).toUtf8());
+            const ScreenText text = ScreenText::fromWords(ScreenText::parse(row, prepared));
+            QStringList said;
+            for (int i = 0; i < text.book()->sentenceCount(); ++i)
+                said << text.book()->sentenceText(i);
+            return said.join(' ');
+        };
+        for (const QString line : {"error: argv[2] is out of range [0, 1]", "modified: src/reader.cpp (12 lines)",
+                                   "[3/7] Compiling reader.cpp", "drwxr-xr-x 2 root root 4096 bin"})
+            QCOMPARE(read(line.split(' ')), line);
+        QCOMPARE(read(QString("See https://example.com/a/b now.").split(' ')), QString("See now."));
+    }
+
+    void screenFixturesAreRecognised_data() {
+        QTest::addColumn<int>("index");
+        const auto fixtures = screenFixtures();
+        for (int i = 0; i < fixtures.size(); ++i)
+            QTest::newRow(qPrintable(fixtures.at(i).name)) << i;
+    }
+    void screenFixturesAreRecognised() {
+        if (!PdfOcr::installedLanguages(PdfOcr::tesseract()).contains("eng"))
+            QSKIP("tesseract or its English data is not installed");
+        QFETCH(int, index);
+        const ScreenFixture fixture = screenFixtures().at(index);
+        const ScreenText::Prepared prepared = ScreenText::prepare(fixture.picture, fixture.pixelRatio);
+        QProcess process;
+        process.start(PdfOcr::tesseract(), ScreenText::arguments("eng", prepared));
+        process.write(prepared.image);
+        process.closeWriteChannel();
+        QVERIFY(process.waitForFinished(30000));
+        const ScreenText text = ScreenText::fromWords(ScreenText::parse(process.readAllStandardOutput(), prepared));
+        QStringList read;
+        if (!text.book()->chapters.isEmpty())
+            for (const Paragraph &paragraph : text.book()->chapters.at(0).paragraphs)
+                read << paragraph.text;
+        const double accuracy = wordAccuracy(fixture.text, read.join(' '));
+        qInfo("%s: %.1f%% of words", qPrintable(fixture.name), accuracy * 100);
+        QVERIFY2(accuracy >= (fixture.cleanProse ? 0.95 : 0.85), qPrintable(read.join('\n')));
+
+        // Every word's box holds ink, inside the picture: none has drifted
+        // onto bare page.
+        const QImage picture = fixture.picture.convertToFormat(QImage::Format_Grayscale8);
+        for (const Sentence &sentence : text.book()->sentences)
+            for (const WordSpan &word : sentence.words)
+                for (const QRectF &box : text.wordBoxes(sentence.paragraph, word.start, word.start + word.length)) {
+                    const QRect area = box.toAlignedRect();
+                    QVERIFY(picture.rect().adjusted(-2, -2, 2, 2).contains(area));
+                    int low = 255, high = 0;
+                    for (int y = qMax(0, area.top()); y <= qMin(picture.height() - 1, area.bottom()); ++y)
+                        for (int x = qMax(0, area.left()); x <= qMin(picture.width() - 1, area.right()); ++x) {
+                            low = qMin(low, qGray(picture.pixel(x, y)));
+                            high = qMax(high, qGray(picture.pixel(x, y)));
+                        }
+                    QVERIFY(high - low > 40);
+                }
+    }
+
+    void screenSessionsKeepToAPrivateDirectoryInMemory() {
+        QTemporaryDir runtime("/dev/shm/omareader-tests-XXXXXX");
+        if (!runtime.isValid() || !ScreenSession::isPrivate(runtime.path()))
+            QSKIP("There is no directory in memory to test with.");
+        ScreenSession::Problem problem;
+        // Anything the least bit public, or not a directory of its own, is
+        // refused, with no second choice.
+        ::chmod(runtime.path().toUtf8().constData(), 0750);
+        QVERIFY(!ScreenSession::open(&problem, runtime.path()));
+        QCOMPARE(problem, ScreenSession::NoPrivateDirectory);
+        ::chmod(runtime.path().toUtf8().constData(), 0700);
+        QTemporaryDir plain;
+        const QString link = plain.filePath("link");
+        QVERIFY(QFile::link(runtime.path(), link));
+        for (const QString &bad : {link, QString("/dev/shm"), QString("/proc"), runtime.filePath("nothing"), QString("relative")})
+            QVERIFY2(!ScreenSession::open(&problem, bad), qPrintable(bad));
+
+        // What a crash left goes; what isn't a session's stays, and so does
+        // what a link by that name points to.
+        QDir().mkpath(runtime.filePath("omareader-screen-old/voice"));
+        write(runtime.filePath("omareader-screen-old/voice/sentences.txt"), "left behind");
+        QDir().mkpath(runtime.filePath("other"));
+        write(plain.filePath("kept"), "kept");
+        QVERIFY(QFile::link(plain.path(), runtime.filePath("omareader-screen-link")));
+        QString directory;
+        {
+            const auto session = ScreenSession::open(&problem, runtime.path());
+            QVERIFY(session);
+            directory = session->directory();
+            QVERIFY(ScreenSession::isPrivate(directory));
+            QVERIFY(!QFileInfo::exists(runtime.filePath("omareader-screen-old")));
+            QVERIFY(QFileInfo::exists(runtime.filePath("other")) && QFileInfo::exists(plain.filePath("kept")));
+            write(directory + "/something", "private");
+            // One at a time, and the second leaves the first's alone.
+            QVERIFY(!ScreenSession::open(&problem, runtime.path()));
+            QCOMPARE(problem, ScreenSession::AlreadyReading);
+            QVERIFY(QFileInfo::exists(directory + "/something"));
+        }
+        QVERIFY(!QFileInfo::exists(directory));
+        QVERIFY(ScreenSession::open(&problem, runtime.path()));
+    }
+
+    void screenGuardEndsWhatACrashLeaves() {
+        int channel[2];
+        QCOMPARE(::pipe(channel), 0);
+        // In a process of its own, as the guard changes the one it is in.
+        const pid_t outer = ::fork();
+        if (outer == 0) {
+            const int status = ScreenSession::guard([&] {
+                // Something a child of a child started and left running.
+                if (::fork() == 0) {
+                    ::setsid();
+                    if (::fork() == 0) {
+                        const pid_t self = ::getpid();
+                        [[maybe_unused]] const auto n = ::write(channel[1], &self, sizeof self);
+                        for (;;)
+                            ::pause();
+                    }
+                    ::_exit(0);
+                }
+                ::usleep(100000);
+                ::raise(SIGKILL);
+                return 0;
+            });
+            ::_exit(status == ScreenSession::Crashed && ScreenSession::guard([] { return 7; }) == 7 ? 0 : 1);
+        }
+        pid_t left = 0;
+        QCOMPARE(::read(channel[0], &left, sizeof left), ssize_t(sizeof left));
+        int status = -1;
+        QCOMPARE(::waitpid(outer, &status, 0), outer);
+        QVERIFY(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+        QVERIFY(left > 1);
+        QVERIFY(::kill(left, 0) != 0);
+        ::close(channel[0]);
+        ::close(channel[1]);
+    }
+
+    void sessionSynthesizerRemembersWhatWasSaid() {
+        auto owned = std::make_unique<ToneSynthesizer>();
+        ToneSynthesizer *voice = owned.get();
+        SessionSynthesizer synth(std::move(owned));
+        QList<int> heard;
+        connect(&synth, &Synthesizer::sentenceReady, &synth, [&](int id) { heard << id; });
+        QSignalSpy finished(&synth, &Synthesizer::finished);
+        const QList<Synthesizer::Line> lines{{0, "One two."}, {1, "Three."}, {2, "Four five."}};
+        synth.start({}, lines);
+        QTRY_COMPARE(finished.size(), 1);
+        QCOMPARE(heard, QList<int>({0, 1, 2}));
+        QCOMPARE(voice->asked.size(), 3);
+        // Going back asks the voice for nothing.
+        synth.stop();
+        synth.start({}, lines.mid(1));
+        QTRY_COMPARE(finished.size(), 2);
+        QCOMPARE(heard, QList<int>({0, 1, 2, 1, 2}));
+        QCOMPARE(voice->asked.size(), 3);
+        // Held, it waits; let go, it goes on.
+        synth.start({}, lines);
+        synth.setHeld(true);
+        QTest::qWait(30);
+        QCOMPARE(heard.size(), 5);
+        synth.setHeld(false);
+        QTRY_COMPARE(heard.size(), 8);
+        // Stopped, it says nothing more.
+        synth.start({}, lines);
+        synth.stop();
+        QTest::qWait(30);
+        QCOMPARE(heard.size(), 8);
+        QVERIFY(!synth.isRunning());
+    }
+
+    // Everything a reading touches, with a phrase to look for afterwards.
+    void screenReadingLeavesNoTrace_data() {
+        QTest::addColumn<QByteArray>("line");
+        QTest::addColumn<bool>("early");
+        QTest::newRow("read or refused") << QByteArray("Zanzibarquokka") << false;
+        QTest::newRow("cancelled early") << QByteArray("Zanzibarquokka") << true;
+    }
+    void screenReadingLeavesNoTrace() {
+        QFETCH(QByteArray, line);
+        QFETCH(bool, early);
+        QTemporaryDir tools, temporary, runtime("/dev/shm/omareader-tests-XXXXXX");
+        ScreenSession::Problem problem;
+        auto session = ScreenSession::open(&problem, runtime.path());
+        if (!session)
+            QSKIP("There is no directory in memory to test with.");
+        fakeKoko(tools);
+        QImage screen(1200, 900, QImage::Format_RGB888); // 800 x 600 at 1.5x
+        screen.fill(Qt::white);
+        QVERIFY(screen.save(tools.filePath("screen.ppm"), "PPM"));
+        auto tool = [&](const QString &name, const QByteArray &script) {
+            write(tools.filePath(name), "#!/bin/sh\n" + script);
+            QFile::setPermissions(tools.filePath(name), QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+        };
+        tool("omarchy-capture-region", "echo \"$*\" > '" + tools.filePath("picker").toUtf8()
+                                           + "'\nsleep 60 >/dev/null 2>&1 &\necho $! | tee '"
+                                           + tools.filePath("freeze").toUtf8() + "'\necho '200,100 300x200'\n");
+        tool("slurp", "exit 9\n");
+        tool("hyprpicker", "exit 9\n");
+        tool("grim", "echo \"$*\" > '" + tools.filePath("grim-args").toUtf8() + "'\ncat '" + tools.filePath("screen.ppm").toUtf8() + "'\n");
+        tool("tesseract", "if [ \"$1\" = --list-langs ]; then echo eng; exit 0; fi\n"
+                          "echo \"$*\" > '" + tools.filePath("tesseract-args").toUtf8() + "'\nhead -c 2 > '"
+                              + tools.filePath("tesseract-in").toUtf8() + "'\ncat > /dev/null\necho '" + line + "' >&2\n"
+                          "printf '5\\t1\\t1\\t1\\t1\\t1\\t40\\t40\\t200\\t40\\t95\\t" + line + "\\n5\\t1\\t1\\t1\\t1\\t2\\t260\\t40\\t90\\t40\\t95\\tends.\\n'\n");
+        const PathPrefix path(tools.path());
+        const auto restore = qScopeGuard([saved = qgetenv("TMPDIR"), had = qEnvironmentVariableIsSet("TMPDIR")] {
+            had ? qputenv("TMPDIR", saved) : qunsetenv("TMPDIR");
+            QSettings().remove("voice");
+        });
+        qputenv("TMPDIR", temporary.path().toUtf8());
+        QSettings().setValue("voice/koko", tools.filePath("koko"));
+        QSettings().setValue("voice/models", tools.path());
+        QSettings().setValue("voice/engine", "qwen");
+        QSettings().sync();
+        QGuiApplication::clipboard()->setText("mine");
+        QStringList keptBefore;
+        QDirIterator before(m_home.path(), QDir::Files | QDir::Hidden, QDirIterator::Subdirectories);
+        while (before.hasNext())
+            if (const QString file = before.next().mid(m_home.path().size()); file.contains("omareader"))
+                keptBefore << file;
+
+        FakeDesk desk;
+        Theme theme(tools.path());
+        {
+            ScreenReader reader(session->directory(), &desk, &theme);
+            QSignalSpy closed(&reader, &ScreenReader::closed);
+            bool written = false; // whether the voice was given its file, where it should be
+            connect(reader.narrator(), &Narrator::stateChanged, &reader, [&] {
+                written = written || !filesHolding(session->directory(), line).isEmpty();
+            });
+            QSize size;
+            QRectF region;
+            connect(&reader, &ScreenReader::stateChanged, &reader, [&] {
+                if (reader.state() != ScreenReader::Recognising)
+                    return;
+                size = reader.picture().size();
+                region = reader.region();
+                if (early)
+                    QMetaObject::invokeMethod(&reader, &ScreenReader::close, Qt::QueuedConnection);
+            });
+            reader.begin();
+            QTRY_VERIFY(!size.isEmpty());
+            // The freeze is let go as soon as the picture is taken.
+            QFile freeze(tools.filePath("freeze"));
+            QVERIFY(freeze.open(QIODevice::ReadOnly));
+            const pid_t frozen = freeze.readAll().trimmed().toInt();
+            QVERIFY(frozen > 1);
+            QTRY_VERIFY(::kill(frozen, 0) != 0 || QFileInfo("/proc/" + QString::number(frozen) + "/exe").symLinkTarget().isEmpty());
+            QVERIFY(!desk.hidden);
+            // The picture is only what was picked, at its place on the output.
+            QCOMPARE(size, QSize(450, 300));
+            QCOMPARE(region, QRectF(100, 50, 300, 200));
+            if (early) {
+                QTRY_COMPARE(closed.size(), 1);
+                QCOMPARE(closed.first().first().toInt(), 0);
+                QVERIFY(!written);
+            } else {
+                // Read to the end, or, with nothing to play it on, refused.
+                QTRY_VERIFY_WITH_TIMEOUT(!closed.isEmpty() || reader.state() == ScreenReader::Failed, 10000);
+                if (reader.state() == ScreenReader::Failed) {
+                    QCOMPARE(reader.message(), QString("There is no audio output device to read aloud through."));
+                    reader.close();
+                    QCOMPARE(closed.first().first().toInt(), 1);
+                } else {
+                    QCOMPARE(closed.first().first().toInt(), 0);
+                    QVERIFY(written);
+                }
+            }
+            QVERIFY(reader.picture().isNull() && reader.text().isEmpty() && reader.word().isEmpty());
+            QVERIFY(!reader.message().contains(line));
+        }
+        QFile given(tools.filePath("picker")), captured(tools.filePath("grim-args"));
+        QVERIFY(given.open(QIODevice::ReadOnly) && captured.open(QIODevice::ReadOnly));
+        QCOMPARE(given.readAll().trimmed(), QByteArray("smart --keep-freeze"));
+        QCOMPARE(captured.readAll().trimmed(), QByteArray("-o FAKE-1 -t ppm -"));
+
+        // Nothing in the user's files, settings, temporary files or
+        // clipboard, and once the session goes, nothing in memory either.
+        QSettings().sync();
+        QCOMPARE(QSettings().value("voice/engine").toString(), QString("qwen"));
+        QCOMPARE(filesHolding(m_home.path(), line), QStringList());
+        QCOMPARE(filesHolding(m_settings.path(), line), QStringList());
+        // Nor any file of its own, such as a cache or a library; graphics
+        // drivers keep theirs there as they please.
+        QStringList made;
+        QDirIterator it(m_home.path(), QDir::Files | QDir::Hidden, QDirIterator::Subdirectories);
+        while (it.hasNext())
+            if (const QString file = it.next().mid(m_home.path().size()); file.contains("omareader"))
+                made << file;
+        QVERIFY2(made == keptBefore, qPrintable(made.join(' ')));
+        QCOMPARE(QDir(temporary.path()).entryList(QDir::AllEntries | QDir::Hidden | QDir::NoDotAndDotDot), QStringList());
+        QCOMPARE(QGuiApplication::clipboard()->text(), QString("mine"));
+        session.reset();
+        QCOMPARE(QDir(runtime.path()).entryList(QDir::AllEntries | QDir::Hidden | QDir::NoDotAndDotDot),
+                 QStringList{"omareader-screen.lock"});
+    }
+
+    // Without Omarchy's picker, slurp's own, which reads its input to the
+    // end before it shows anything.
+    void screenPicksWithPlainSlurp() {
+        QTemporaryDir dir;
+        auto tool = [&](const QString &name, const QByteArray &script) {
+            write(dir.filePath(name), "#!/bin/sh\n" + script);
+            QFile::setPermissions(dir.filePath(name), QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+        };
+        tool("slurp", "while read -r line; do :; done\n[ $# = 0 ] && echo '-5,6 70x80'\n");
+        const PathPrefix path(dir.path(), true);
+        ScreenCapture::Tools tools = ScreenCapture::Tools::find();
+        QCOMPARE(tools.missing, QStringList{"grim"});
+        QVERIFY(!tools.freezes);
+        ScreenCapture capture;
+        QSignalSpy picked(&capture, &ScreenCapture::picked), cancelled(&capture, &ScreenCapture::cancelled),
+            failed(&capture, &ScreenCapture::failed);
+        capture.pick(tools);
+        QTRY_COMPARE(picked.size(), 1);
+        QCOMPARE(picked.first().first().toRect(), QRect(-5, 6, 70, 80));
+        tool("slurp", "exit 1\n");
+        capture.pick(tools);
+        QTRY_COMPARE(cancelled.size(), 1);
+        tool("grim", "exit 3\n");
+        capture.capture(ScreenCapture::Tools::find(), "FAKE-1");
+        QTRY_COMPARE(failed.size(), 1);
+    }
+
+    // What Kokoros prints can quote the text it failed on.
+    void privateVoiceErrorsNeverQuote() {
+        QTemporaryDir dir, runs;
+        KokoroRunner runner;
+        KokoroRunner::Options options;
+        options.setup = fakeKoko(dir);
+        options.voice = "af_heart";
+        QString said;
+        connect(&runner, &KokoroRunner::sentenceFailed, &runner, [&](int, const QString &message) { said += message; });
+        QSignalSpy finished(&runner, &KokoroRunner::finished);
+        runner.start(options, {{0, "FAIL"}});
+        QTRY_COMPARE(finished.size(), 1);
+        QCOMPARE(said, QString("boom"));
+        said.clear();
+        options.privateDirectory = runs.path();
+        runner.start(options, {{0, "FAIL"}, {1, "CRASH"}});
+        QCOMPARE(QDir(runs.path()).entryList(QDir::Dirs | QDir::NoDotAndDotDot).size(), 1);
+        QTRY_COMPARE(finished.size(), 2);
+        QCOMPARE(said, QString());
+        QCOMPARE(finished.last().at(1).toString(), QString("Kokoros stopped unexpectedly (exit code 3)."));
+        runner.stop();
+        QCOMPARE(QDir(runs.path()).entryList(QDir::Dirs | QDir::NoDotAndDotDot).size(), 0);
+        // No private directory, no voice: never the usual one instead.
+        options.privateDirectory = runs.filePath("gone");
+        QVERIFY(!runner.start(options, {{0, "Hello"}}));
+    }
+
+    void transientNarratorSavesNothing() {
+        QTemporaryDir dir;
+        VoiceSettings voice = VoiceSettings::recommended(Engine::Kokoro);
+        AudioCache cache(dir.filePath("audio"));
+        Narrator narrator;
+        narrator.setAudioCache(&cache);
+        narrator.setTransient(voice, dir.filePath("private"));
+        auto book = std::make_shared<Book>(sampleBook(dir.filePath("book.txt")));
+        narrator.setBook(book);
+        narrator.setSpeed(1.7);
+        narrator.setVoice("bf_emma");
+        narrator.setEngine(Engine::Qwen);
+        narrator.resetTuning();
+        QCOMPARE(narrator.engine(), QString(Engine::Kokoro));
+        QCOMPARE(narrator.speed(), 1.7);
+        QCOMPARE(VoiceSettings::load(Engine::Kokoro).speed, voice.speed);
+        QCOMPARE(VoiceSettings::load(Engine::Kokoro).voice, voice.voice);
+        QVERIFY(!QFileInfo::exists(dir.filePath("audio")));
+        QCOMPARE(narrator.synthesisOptions().privateDirectory, dir.filePath("private"));
+    }
+
+    void screenHighlightKeepsLettersReadable() {
+        QImage piece(60, 20, QImage::Format_RGB32);
+        piece.fill(QColor("#101014"));
+        for (int y = 5; y < 15; ++y)
+            for (int x = 10; x < 14; ++x)
+                piece.setPixelColor(x, y, QColor("#c0c0c8"));
+        const QImage lit = ScreenImage::recoloured(piece, QColor("#ffd60a"), Qt::black);
+        QCOMPARE(lit.pixelColor(2, 2), QColor("#ffd60a"));
+        QCOMPARE(lit.pixelColor(11, 8), QColor(Qt::black));
+        const QImage tinted = ScreenImage::tinted(piece, QColor("#ffd60a"), 0.25);
+        QCOMPARE(tinted.pixelColor(11, 8), QColor("#c0c0c8")); // the letter as it was
+        QVERIFY(tinted.pixelColor(2, 2).red() > 60 && tinted.pixelColor(2, 2).blue() < 20);
+        // Bare page stays bare rather than its noise turning into marks.
+        QImage bare(20, 20, QImage::Format_RGB32);
+        bare.fill(Qt::white);
+        bare.setPixelColor(5, 5, QColor(252, 252, 252));
+        QVERIFY(ScreenImage::recoloured(bare, Qt::blue, Qt::white).pixelColor(5, 5).blue() > 240);
+        QVERIFY(ScreenImage::recoloured(bare, Qt::blue, Qt::white).pixelColor(5, 5).red() < 60);
+        QCOMPARE(ScreenImage::recoloured(piece, Qt::blue, Qt::white, 5).pixelColor(0, 0).alpha(), 0);
+    }
+
+    // The view as it is drawn: the frozen picture exactly where it was
+    // taken, the word lit on it, and nothing over the rest of the screen.
+    void screenViewDrawsTheWordWhereItIs() {
+        QTemporaryDir tools, runtime("/dev/shm/omareader-tests-XXXXXX");
+        ScreenSession::Problem problem;
+        auto session = ScreenSession::open(&problem, runtime.path());
+        if (!session || !PdfOcr::installedLanguages(PdfOcr::tesseract()).contains("eng"))
+            QSKIP("There is no directory in memory, or no tesseract, to test with.");
+        fakeKoko(tools);
+        // An 800 x 600 output at 0,0 with a page of prose on it.
+        QImage screen(800, 600, QImage::Format_RGB888);
+        screen.fill(QColor("#dfe6e9"));
+        const QImage page = screenFixtures().first().picture;
+        QPainter painter(&screen);
+        painter.drawImage(60, 40, page);
+        painter.end();
+        QVERIFY(screen.save(tools.filePath("screen.ppm"), "PPM"));
+        for (const auto &[name, script] : QList<std::pair<QString, QByteArray>>{
+                 {"grim", "#!/bin/sh\ncat '" + tools.filePath("screen.ppm").toUtf8() + "'\n"}, {"slurp", "#!/bin/sh\nexit 1\n"}}) {
+            write(tools.filePath(name), script);
+            QFile::setPermissions(tools.filePath(name), QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+        }
+        const PathPrefix path(tools.path());
+        QSettings().setValue("voice/koko", tools.filePath("koko"));
+        QSettings().setValue("voice/models", tools.path());
+        FakeDesk desk;
+        desk.list = {{"FAKE-1", QRect(0, 0, 800, 600)}};
+        QDir(tools.path()).mkpath("theme");
+        write(tools.filePath("theme/colors.toml"), "accent = \"#1e66f5\"\n");
+        Theme theme(tools.path());
+        ScreenReader reader(session->directory(), &desk, &theme);
+        ScreenWindow window(&reader, &theme, {800, 600});
+        QVERIFY(window.view && QTest::qWaitForWindowExposed(&window.window));
+
+        const QRect region(80, 50, 640, 300);
+        reader.keepQuietForTests();
+        reader.begin(region);
+        QTRY_VERIFY_WITH_TIMEOUT(!reader.text().isEmpty(), 15000);
+        // Held on the fifth word of the first sentence: "before".
+        reader.narrator()->showForTests(Narrator::Paused, 0, 4);
+        const QImage image = window.grab("screen-word");
+        QCOMPARE(image.size(), QSize(800, 600));
+        const QColor accent("#1e66f5");
+        QRect lit;
+        int wrong = 0;
+        const QVariantMap word = reader.word().value(0).toMap();
+        const QRect box = word.value("rect").toRectF().toRect();
+        QList<QRect> tints;
+        for (const QVariant &part : reader.sentence())
+            tints << part.toMap().value("rect").toRectF().toRect();
+        for (int y = region.top(); y <= region.bottom(); ++y)
+            for (int x = region.left(); x <= region.right(); ++x) {
+                const QColor c = image.pixelColor(x, y);
+                if (c == accent)
+                    lit |= QRect(x, y, 1, 1);
+                const bool covered = std::any_of(tints.cbegin(), tints.cend(), [&](const QRect &r) { return r.contains(x, y); });
+                if (!covered)
+                    wrong += c != screen.pixelColor(x, y);
+            }
+        QCOMPARE(wrong, 0);
+        QCOMPARE(lit, box);
+        // That is where "before" is drawn: its letters are inside the box,
+        // and the pixels just outside it are page.
+        QCOMPARE(reader.text().book()->sentenceWords(0).at(4), QString("before"));
+        QFont font("DejaVu Sans");
+        font.setPixelSize(16);
+        const QFontMetricsF metrics(font);
+        const double left = 60 + 40 + metrics.horizontalAdvance("The rain stopped just ");
+        const double right = left + metrics.horizontalAdvance("before");
+        QVERIFY2(std::abs(box.left() + 2 - left) <= 2.5 && std::abs(box.right() - 1 - right) <= 2.5,
+                 qPrintable(QString("%1..%2 against %3..%4").arg(box.left()).arg(box.right()).arg(left).arg(right)));
+        // Off the picture and the bar, the desktop shows through.
+        QCOMPARE(image.pixelColor(20, 20), QColor(Qt::red));
+        QCOMPARE(image.pixelColor(780, 590), QColor(Qt::red));
+        const QVariantList blocked = window.view->property("blocked").toList();
+        QCOMPARE(blocked.size(), 2);
+        QCOMPARE(blocked.first().toRectF(), QRectF(region));
+        QVERIFY(blocked.last().toRectF().top() > region.bottom());
+
+        // The keys: Space goes on, Esc closes.
+        QTest::keyClick(&window.window, Qt::Key_Space);
+        QVERIFY(reader.narrator()->state() != Narrator::Paused);
+        QSignalSpy closed(&reader, &ScreenReader::closed);
+        QTest::keyClick(&window.window, Qt::Key_Escape);
+        QCOMPARE(closed.size(), 1);
+        QCOMPARE(window.grab("screen-closed").pixelColor(400, 200), QColor(Qt::red));
+        QSettings().remove("voice");
+    }
+
+    void screenProblemsAreShownInACard() {
+        QTemporaryDir dir;
+        FakeDesk desk;
+        Theme theme(dir.path());
+        ScreenReader reader(dir.path(), &desk, &theme);
+        ScreenWindow window(&reader, &theme, {800, 600});
+        QVERIFY(window.view && QTest::qWaitForWindowExposed(&window.window));
+        // Without a voice it says so before asking for anything.
+        QSettings().setValue("voice/koko", dir.filePath("nothing"));
+        reader.begin();
+        QCOMPARE(reader.state(), ScreenReader::Failed);
+        QVERIFY(reader.message().contains("koko"));
+        QVERIFY(!reader.canRetry());
+        const QImage image = window.grab("screen-message");
+        const QVariantList blocked = window.view->property("blocked").toList();
+        QCOMPARE(blocked.size(), 1);
+        const QRect card = blocked.first().toRectF().toRect();
+        QVERIFY(brightPixels(image, card.adjusted(8, 8, -8, -8), 180) > 200);
+        QCOMPARE(image.pixelColor(card.left() - 5, card.top() - 5), QColor(Qt::red));
+        QSignalSpy closed(&reader, &ScreenReader::closed);
+        QTest::keyClick(&window.window, Qt::Key_Return); // nothing to choose again
+        QCOMPARE(closed.size(), 0);
+        QTest::keyClick(&window.window, Qt::Key_Escape);
+        QCOMPARE(closed.size(), 1);
+        QCOMPARE(closed.first().first().toInt(), 1);
+        QSettings().remove("voice");
+    }
+
+    void everyScreenStringHasAPortugueseTranslation() {
+        QFile file(QString(OMAREADER_SOURCE) + "/src/i18n/pt-BR.json");
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        const QJsonObject catalog = QJsonDocument::fromJson(file.readAll()).object();
+        static const QRegularExpression call("\\b(?:qsTr|tr)\\(\\s*((?:\"(?:[^\"\\\\]|\\\\.)*\"\\s*)+)");
+        static const QRegularExpression joint("\"\\s*\"");
+        int found = 0;
+        for (const QString name : {"src/ScreenView.qml", "src/ScreenMessageWindow.qml", "src/screenreader.cpp", "src/screenapp.cpp"}) {
+            QFile source(QString(OMAREADER_SOURCE) + "/" + name);
+            QVERIFY(source.open(QIODevice::ReadOnly));
+            const QString text = QString::fromUtf8(source.readAll());
+            for (auto it = call.globalMatch(text); it.hasNext();) {
+                const QString key = it.next().captured(1).trimmed().remove(joint).chopped(1).mid(1);
+                ++found;
+                QVERIFY2(catalog.contains(key), qPrintable(name + ": no pt-BR entry for: " + key));
+            }
+        }
+        QVERIFY(found > 20);
     }
 
     // The web page dialog and its messages are new; check each of their

@@ -20,6 +20,11 @@ public:
     explicit AudioPlayer(QObject *parent = nullptr);
     ~AudioPlayer() override;
 
+    // Finds the audio outputs, which takes Qt up to half a second the first
+    // time, so the first open() doesn't have to; for when there is a wait
+    // to do it in.
+    static void warmUp();
+
     // Opens the default output; false (with error()) when there is none.
     bool open(int sampleRate);
     void append(const QByteArray &monoFloatSamples);

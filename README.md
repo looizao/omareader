@@ -494,6 +494,52 @@ the same note was changed in two places, the later change wins, and a
 removal reaches every computer. The notes stay on each computer too, so
 reading works the same when the folder isn't there.
 
+## Reading the screen
+
+![omareader reading a web page in Chromium aloud over a frozen picture of it, with the spoken word lit](docs/screen.png)
+
+`omareader screen` reads aloud the text in any app: a browser, a terminal, a
+chat, a picture of a page. Choose a part of the screen and each word lights
+up where it is as Kokoro says it. It isn't the ebook reader's window but a
+mode of its own, best started from a shortcut. Add this to
+`~/.config/hypr/bindings.lua`:
+
+```lua
+o.bind("SUPER + ALT + R", "Read the screen aloud", "omareader screen")
+```
+
+Drag over a region, click a window (or press Enter for the one under the
+pointer), or press Ctrl+Enter for the whole monitor. Then Space pauses, ← and
+→ move by sentence and Esc closes, at any point. It closes by itself at the
+end, and the app underneath has the keyboard again.
+
+What you see while it reads is a frozen picture of what you chose, so the
+words stay under the highlight even if the app scrolls or changes. The
+picture also takes the clicks and scrolling meant for what it covers; the
+rest of the screen keeps working with the mouse. It reads what is visible, on
+one monitor at a time. Text in columns is read a column at a time, but
+choosing one column is surer, and a whole monitor brings its menus, tabs and
+notifications along. If the monitor changes scale or turns while it reads, it
+stops rather than light the wrong words.
+
+It uses the Kokoro voice, speed and pronunciations you set for books, even
+when Qwen3-TTS reads those. The text is recognised with Tesseract, in your
+language and English, so install the language data for others
+(`tesseract-data-por` for Portuguese). It needs:
+
+```sh
+omarchy-pkg-add tesseract tesseract-data-eng grim slurp hyprpicker layer-shell-qt
+```
+
+Nothing it reads is kept or sent anywhere. The picture and the text stay in
+memory; the sentences and audio Kokoros works with go in a directory only you
+can read under `$XDG_RUNTIME_DIR`, which is memory too, and are deleted when
+the reading ends, even by a crash. There is no history, cache or log of it,
+and the clipboard isn't touched. Without such a directory it won't run.
+
+For long articles in the browser, the bookmark of
+`omareader serve --web` reads the page itself, past what is on the screen.
+
 ## Exporting audio
 
 Press E (or the ⤓ button) to turn the whole book into audio for your phone, a
@@ -578,7 +624,7 @@ it was read on keep theirs.
 
 ## Command line
 
-The commands need no display, so scripts and coding agents can use them. Each
+Except for `screen`, the commands need no display, so scripts and coding agents can use them. Each
 exits 0 or 1 with errors on stderr, and `--json` prints one JSON object.
 
 ```sh
@@ -599,6 +645,9 @@ omareader export story.epub --dialogue-voice bm_george # characters in a second 
 omareader text story.epub --spoken --dialogue # «marks» what the second voice reads
 omareader voices --engine qwen           # voices, languages and tuning ranges
 omareader doctor --json                  # is read-aloud ready?
+omareader screen                         # read a part of the screen aloud
+omareader screen --region "100,200 640x480" --timings
+omareader serve --web                    # read web pages aloud from a bookmark
 omareader skill install                  # agent skill for ~/.claude/skills
 ```
 
@@ -680,6 +729,16 @@ omareader skill install                  # agent skill for ~/.claude/skills
 - `src/stats.cpp` counts the time spent with each book and on each day,
   read or heard, in short slices while a book is open, and leaves out the
   time nobody was there.
+- `src/screenapp.cpp` is `omareader screen`, which runs in a process of its
+  own under a guard (`src/screensession.cpp`) that ends whatever it leaves
+  behind, however it ends. `src/screencapture.cpp` picks with
+  `omarchy-capture-region` and takes one picture with `grim` through a pipe;
+  `src/screentext.cpp` readies it for Tesseract and turns the words it finds
+  into a book in memory, remembering which piece of the picture each
+  character came from. `src/screenreader.cpp` hands that to the same
+  narrator, which here keeps nothing on disk, and lights the boxes of the
+  word being heard. The view (`src/ScreenView.qml`) is a layer surface over
+  the output.
 - `src/exporter.cpp` synthesises the book for exports and pipes the
   samples into `ffmpeg`, then joins the chapters into one file with chapter
   markers, or keeps them as a folder of tracks.

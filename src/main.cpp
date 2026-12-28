@@ -23,6 +23,7 @@
 #include "reader.h"
 #include "remoteserver.h"
 #include "rsvp.h"
+#include "screenapp.h"
 #include "stats.h"
 #include "theme.h"
 #include "titleagent.h"
@@ -31,6 +32,10 @@
 #include "webimport.h"
 
 int main(int argc, char *argv[]) {
+    // Before anything else is set up: it runs apart from the ebook reader.
+    if (argc > 1 && qstrcmp(argv[1], "screen") == 0)
+        return ScreenApp::run(argc, argv);
+
     QStringList arguments;
     for (int i = 0; i < argc; ++i)
         arguments.append(QString::fromLocal8Bit(argv[i]));

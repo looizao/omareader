@@ -48,6 +48,12 @@ HEADERS += \
     src/remoteserver.h \
     src/remotesynthesizer.h \
     src/rsvp.h \
+    src/screenapp.h \
+    src/screencapture.h \
+    src/screenimage.h \
+    src/screenreader.h \
+    src/screensession.h \
+    src/screentext.h \
     src/secrets.h \
     src/speech.h \
     src/stats.h \
@@ -90,6 +96,12 @@ SOURCES += \
     src/remoteserver.cpp \
     src/remotesynthesizer.cpp \
     src/rsvp.cpp \
+    src/screenapp.cpp \
+    src/screencapture.cpp \
+    src/screenimage.cpp \
+    src/screenreader.cpp \
+    src/screensession.cpp \
+    src/screentext.cpp \
     src/speech.cpp \
     src/stats.cpp \
     src/synthesizer.cpp \

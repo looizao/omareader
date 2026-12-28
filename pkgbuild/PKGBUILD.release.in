@@ -7,10 +7,16 @@ pkgdesc='Offline ebook reader that reads books aloud with Kokoro and highlights 
 arch=('x86_64' 'aarch64')
 url='https://github.com/looizao/omareader'
 license=('MIT')
-depends=('qt6-base' 'qt6-declarative' 'qt6-multimedia' 'qt6-wayland' 'xdg-desktop-portal' 'poppler' 'ffmpeg')
+depends=('qt6-base' 'qt6-declarative' 'qt6-multimedia' 'qt6-wayland' 'xdg-desktop-portal' 'poppler' 'ffmpeg' 'zlib' 'libsecret' 'opus')
 makedepends=('gcc' 'make')
 options=('!debug' '!lto')
 optdepends=('calibre: open Kindle (MOBI, AZW3) and other formats'
+            'tesseract: read scanned PDFs, and the screen, by recognising their text (OCR)'
+            'tesseract-data-eng: English for recognising text; add the tesseract-data-* of other languages'
+            'layer-shell-qt: read the screen aloud (omareader screen)'
+            'grim: read the screen aloud (omareader screen)'
+            'slurp: read the screen aloud (omareader screen)'
+            'hyprpicker: freeze the screen while choosing what to read aloud'
             'rust: build Kokoros with omareader setup'
             'opus: build Kokoros with omareader setup'
             'pkgconf: build Kokoros with omareader setup')

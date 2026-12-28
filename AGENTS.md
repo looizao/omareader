@@ -87,6 +87,11 @@ release once per push, not once per commit.
   computers, and only on private addresses. The title
   agent for pasted text (`TitleAgent`) runs a coding agent that may use the
   network, so it stays off until the user turns it on in the dialog.
+- What `omareader screen` reads may be anything on the screen, so it stays
+  in memory and in the `ScreenSession` directory: never in the library, the
+  audio cache, the settings, the clipboard, general temporary files, a log
+  or an error message, and never on the network. A program it starts gets
+  `ScreenProcess::tied()`, so it can't outlive the reading.
 - Never modify the user's books; save app data atomically (`QSaveFile`).
 - A source file whose header has `Q_OBJECT` ends with
   `#include "moc_<name>.cpp"`, so moc's output is compiled with it instead
@@ -110,6 +115,16 @@ release once per push, not once per commit.
   icons on the `background` instead, as the library's remove button does.
 - Tests point `HOME` and `XDG_*` at temp directories so they never see the
   real library or the installed model; keep it that way.
+- A window opens on the output its layer shell attached property names, not
+  the one `QWindow::setScreen` does; `ScreenWindow.qml` sets
+  `LayerShell.Window.screen`. Check anything about `omareader screen` with
+  two outputs, a fractional scale and a rotated one: a nested or headless
+  Hyprland does, and keeps your own desktop out of it.
+- A compositor that draws the pointer itself puts it in the pictures `grim`
+  and `hyprpicker` take, over the text. `ScreenDesk::hidePointer` covers it
+  first.
+- Qt takes half a second to find the audio outputs the first time it is
+  asked; `AudioPlayer::warmUp` does it while there is something to wait for.
 - A raw string ends at the first `)"`, so a regex written as
   `R"((?:a|b))"` loses its last parenthesis and fails to compile at run
   time, matching nothing, with no warning. Check a new pattern with

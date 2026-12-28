@@ -1156,6 +1156,7 @@ QString usage() {
            "       omareader <command> [options]\n\n"
            "Commands:\n"
            "  open [book]                     Open the window (the default)\n"
+           "  screen [--region \"X,Y WxH\"]    Read aloud the text in a part of the screen (needs a display)\n"
            "  info <book> [--json]            Show a book's metadata, language and chapters\n"
            "  text <book> [--chapter N]       Print a book's text as omareader shows it, or --spoken as heard\n"
            "  rsvp <book> [--wpm N]           Print the flashes RSVP shows, with how long each stays up\n"

@@ -5,6 +5,17 @@ word by word, on the page or one word at a time.
 
 ## Reading
 
+**Screen reading**:
+Reading aloud the text visible in a part of the screen, over a **Frozen
+picture** of it. It follows prose; it doesn't announce focus, controls or
+notifications as an accessibility screen reader does.
+_Avoid_: Screen reader (for the feature), OCR mode
+
+**Frozen picture**:
+The one capture of the chosen region that is both recognised and shown while
+it is read, so words and highlight can't drift apart.
+_Avoid_: Screenshot, overlay, snapshot
+
 **RSVP**:
 Rapid serial visual presentation: a way of reading where the page is replaced
 by one **Flash** at a time, always in the same place, paced by the voice or by

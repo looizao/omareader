@@ -12,6 +12,8 @@ AudioPlayer::AudioPlayer(QObject *parent) : QObject(parent) {
 
 AudioPlayer::~AudioPlayer() { close(); }
 
+void AudioPlayer::warmUp() { QMediaDevices::defaultAudioOutput(); }
+
 bool AudioPlayer::open(int sampleRate) {
     if (m_sink && sampleRate == m_sampleRate)
         return true;

@@ -86,6 +86,22 @@ Narrator::~Narrator() {
         m_previewSynth->stop();
 }
 
+void Narrator::setTransient(const VoiceSettings &voice, const QString &directory) {
+    halt();
+    m_transient = true;
+    m_privateDirectory = directory;
+    m_settings = voice;
+    m_remote = nullptr;
+    m_synth.reset();
+    m_cached = nullptr;
+    m_remoteSynth = nullptr;
+}
+
+void Narrator::saveSettings() {
+    if (!m_transient)
+        m_settings.save();
+}
+
 void Narrator::setBook(BookPtr book) {
     halt();
     // A timer set for one book doesn't carry over to the next.
@@ -97,7 +113,9 @@ void Narrator::setBook(BookPtr book) {
         m_cached->setBook(bookKey());
     if (m_remoteSynth)
         m_remoteSynth->setBook(bookKey());
-    if (m_book)
+    if (m_transient)
+        m_synth.reset(); // it remembers the text before this one
+    else if (m_book)
         m_cache->remember(bookKey(), m_book->path);
     emit positionChanged();
     emit wordChanged();
@@ -105,10 +123,10 @@ void Narrator::setBook(BookPtr book) {
     updateLanguageSuggestion();
 }
 
-qint64 Narrator::keptAudio() const { return m_book ? m_cache->size(bookKey()) : 0; }
+qint64 Narrator::keptAudio() const { return m_book && !m_transient ? m_cache->size(bookKey()) : 0; }
 
 void Narrator::clearKeptAudio() {
-    if (!m_book)
+    if (!m_book || m_transient)
         return;
     m_cache->clear(bookKey());
     m_cache->remember(bookKey(), m_book->path);
@@ -238,6 +256,7 @@ SynthesisOptions Narrator::synthesisOptions() const {
     options.kokoro = m_kokoroSetup;
     options.qwen = m_qwenSetup;
     options.lexicon = Lexicon::load();
+    options.privateDirectory = m_privateDirectory;
     return options;
 }
 
@@ -359,7 +378,7 @@ int Narrator::nextWordEnd() const {
 }
 
 void Narrator::setEngine(const QString &engine) {
-    if (engine == m_settings.engine || !Engine::isKnown(engine))
+    if (m_transient || engine == m_settings.engine || !Engine::isKnown(engine))
         return;
     stopPreview();
     const bool wasActive = active();
@@ -389,7 +408,7 @@ void Narrator::setVoice(const QString &voice) {
     if (voice == m_settings.voice || !EngineCatalog::hasVoice(m_settings.engine, voice))
         return;
     m_settings.voice = voice;
-    m_settings.save();
+    saveSettings();
     emit voiceChanged();
     settingsChanged();
 }
@@ -398,7 +417,7 @@ void Narrator::setDialogueVoice(const QString &voice) {
     if (voice == m_settings.dialogueVoice || (!voice.isEmpty() && !EngineCatalog::hasVoice(m_settings.engine, voice)))
         return;
     m_settings.dialogueVoice = voice;
-    m_settings.save();
+    saveSettings();
     emit voiceChanged();
     settingsChanged();
 }
@@ -407,7 +426,7 @@ void Narrator::setLanguage(const QString &language) {
     if (language == m_settings.language || !EngineCatalog::hasLanguage(m_settings.engine, language))
         return;
     m_settings.language = language;
-    m_settings.save();
+    saveSettings();
     emit voiceChanged();
     settingsChanged();
 }
@@ -417,7 +436,7 @@ void Narrator::setSpeed(double speed) {
     if (qFuzzyCompare(speed, m_settings.speed))
         return;
     m_settings.speed = speed;
-    m_settings.save();
+    saveSettings();
     emit speedChanged();
     emit tuningChanged(); // the reset button looks at the speed too
     settingsChanged();
@@ -428,7 +447,7 @@ void Narrator::setTuning(const QString &key, const QVariant &value) {
     if (!next.set(key, value) || next.tuning == m_settings.tuning)
         return;
     m_settings = next;
-    m_settings.save();
+    saveSettings();
     emit tuningChanged();
     if (key == "model" || key == "device") {
         m_hardware.reset();
@@ -439,6 +458,8 @@ void Narrator::setTuning(const QString &key, const QVariant &value) {
 }
 
 void Narrator::resetTuning() {
+    if (m_transient)
+        return;
     VoiceSettings::reset(m_settings.engine);
     const VoiceSettings loaded = VoiceSettings::load(m_settings.engine);
     const bool setupChanges = loaded.text("model") != m_settings.text("model")
@@ -573,6 +594,13 @@ void Narrator::ensureSynthesizer() {
     // this computer's voice when the server can't answer.
     std::unique_ptr<Synthesizer> voice = Synthesizer::forVoice(m_settings);
     m_remoteSynth = nullptr;
+    if (m_transient) {
+        m_synth = std::make_unique<SessionSynthesizer>(std::move(voice));
+        connect(m_synth.get(), &Synthesizer::sentenceReady, this, &Narrator::onSentenceReady);
+        connect(m_synth.get(), &Synthesizer::sentenceFailed, this, [this](int id) { onSentenceFailed(id); });
+        connect(m_synth.get(), &Synthesizer::finished, this, &Narrator::onRunFinished);
+        return;
+    }
     m_throughServer = throughServer();
     if (m_throughServer) {
         auto remote = std::make_unique<RemoteSynthesizer>(std::move(voice), m_remote);
@@ -711,8 +739,16 @@ void Narrator::onRunFinished(bool ok, const QString &error) {
         if (!m_ready.contains(i))
             m_failed.insert(i);
     appendReady();
-    if (m_runEnd < m_book->sentenceCount())
+    if (m_runEnd < m_book->sentenceCount()) {
         startRun(m_runEnd);
+        return;
+    }
+    // The voice had nothing to say for any of it: there is nothing to wait
+    // for either.
+    if (m_timeline.isEmpty()) {
+        setError(tr("The voice produced no audio."));
+        halt();
+    }
 }
 
 void Narrator::updateHold() {

@@ -6,6 +6,8 @@
 #include <QDir>
 #include <QFile>
 #include <QSettings>
+#include <QTimer>
+#include <algorithm>
 #include <climits>
 #include <cmath>
 
@@ -160,7 +162,116 @@ bool KokoroSynthesizer::start(const SynthesisOptions &options, const QList<Line>
     runnerOptions.speed = options.voice.speed;
     runnerOptions.background = options.background;
     runnerOptions.language = options.kokoroLanguage;
+    runnerOptions.privateDirectory = options.privateDirectory;
     return m_runner.start(runnerOptions, runnerLines);
+}
+
+SessionSynthesizer::SessionSynthesizer(std::unique_ptr<Synthesizer> voice, QObject *parent)
+    : Synthesizer(parent), m_voice(std::move(voice)) {
+    connect(m_voice.get(), &Synthesizer::sentenceReady, this, [this](int id, const SpokenSentence &sentence) {
+        m_spoken.insert(id, sentence);
+        reported(id);
+    });
+    connect(m_voice.get(), &Synthesizer::sentenceFailed, this, [this](int id, const QString &message) {
+        m_failed.insert(id, message);
+        reported(id);
+    });
+    connect(m_voice.get(), &Synthesizer::finished, this, [this](bool ok, const QString &error) {
+        // What the voice passed over without a word won't come any more.
+        if (ok)
+            for (const int id : std::as_const(m_coming))
+                m_failed.insert(id, tr("The voice skipped it."));
+        m_coming.clear();
+        m_voiceEnded = true;
+        m_voiceOk = ok;
+        m_voiceError = error;
+        deliver();
+    });
+}
+
+void SessionSynthesizer::reported(int id) {
+    m_coming.removeOne(id);
+    deliver();
+}
+
+bool SessionSynthesizer::start(const SynthesisOptions &options, const QList<Line> &lines) {
+    ++m_run;
+    m_wanted.clear();
+    QList<Line> missing;
+    for (const Line &line : lines) {
+        m_wanted.append(line.id);
+        if (!m_spoken.contains(line.id) && !m_failed.contains(line.id))
+            missing.append(line);
+    }
+    m_running = true;
+    m_held = false;
+    if (!missing.isEmpty()) {
+        const qsizetype next = m_coming.indexOf(missing.first().id);
+        const bool coming = !m_voiceEnded && next >= 0 && next <= Reach
+                            && std::all_of(missing.cbegin(), missing.cend(),
+                                           [this](const Line &line) { return m_coming.contains(line.id); });
+        if (coming) {
+            m_voice->setHeld(false);
+        } else {
+            m_coming.clear();
+            for (const Line &line : std::as_const(missing))
+                m_coming.append(line.id);
+            m_voiceEnded = false;
+            m_voiceOk = true;
+            m_voiceError.clear();
+            m_voice->start(options, missing);
+        }
+    }
+    // Never from inside start(), as from the engines.
+    QTimer::singleShot(0, this, [this, run = m_run] {
+        if (run == m_run)
+            deliver();
+    });
+    return true;
+}
+
+void SessionSynthesizer::stop() {
+    ++m_run;
+    m_wanted.clear();
+    m_running = false;
+    m_held = false;
+}
+
+void SessionSynthesizer::setHeld(bool held) {
+    m_held = held;
+    if (!m_voiceEnded)
+        m_voice->setHeld(held);
+    if (!held)
+        QTimer::singleShot(0, this, [this, run = m_run] {
+            if (run == m_run)
+                deliver();
+        });
+}
+
+void SessionSynthesizer::deliver() {
+    const quint64 run = m_run;
+    while (m_running && !m_held && !m_wanted.isEmpty()) {
+        const int id = m_wanted.first();
+        const bool spoken = m_spoken.contains(id);
+        if (!spoken && !m_failed.contains(id))
+            break;
+        m_wanted.removeFirst();
+        if (spoken)
+            emit sentenceReady(id, m_spoken.value(id));
+        else
+            emit sentenceFailed(id, m_failed.value(id));
+        if (run != m_run)
+            return;
+    }
+    if (!m_running || m_held)
+        return;
+    if (m_wanted.isEmpty()) {
+        m_running = false;
+        emit finished(true, {});
+    } else if (m_voiceEnded) {
+        m_running = false;
+        emit finished(m_voiceOk, m_voiceError);
+    }
 }
 
 QwenSynthesizer::QwenSynthesizer(QObject *parent, QwenWorker *worker)

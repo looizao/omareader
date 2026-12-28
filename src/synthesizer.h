@@ -34,6 +34,9 @@ struct SynthesisOptions {
     // Kokoro: the language to read in when it isn't the voice's own, as when
     // a second voice reads the dialogue of a book in the narration's language.
     QString kokoroLanguage = QString();
+    // Kokoro: for text that may leave no trace, the only directory its files
+    // may go in; see KokoroRunner::Options.
+    QString privateDirectory = QString();
 };
 
 namespace Synthesis {
@@ -203,6 +206,48 @@ public:
 private:
     KokoroRunner m_runner;
     double m_gain = 1.0;
+};
+
+// Keeps in memory what the voice has said of one text, and lets the voice
+// carry on when the listener only moves about in it, so going back a
+// sentence, or on to one the voice is about to say, is heard at once. For
+// text that may not be kept on disk, in place of CachedSynthesizer. The text
+// and the options have to stay the same from one start() to the next.
+class SessionSynthesizer : public Synthesizer {
+    Q_OBJECT
+
+public:
+    explicit SessionSynthesizer(std::unique_ptr<Synthesizer> voice, QObject *parent = nullptr);
+    QString engine() const override { return m_voice->engine(); }
+    bool readsDialogue() const override { return m_voice->readsDialogue(); }
+    bool start(const SynthesisOptions &options, const QList<Line> &lines) override;
+    // Stops delivering; the voice finishes what it was asked for.
+    void stop() override;
+    void setHeld(bool held) override;
+    bool isRunning() const override { return m_running; }
+    bool isHeld() const override { return m_running && m_held; }
+
+    // How many sentences the voice may still have to say before the one
+    // wanted; further off, it starts again from there.
+    static constexpr int Reach = 2;
+
+private:
+    void deliver();
+    // Moves on from a line the voice reported on, whether or not it is
+    // wanted now.
+    void reported(int id);
+
+    std::unique_ptr<Synthesizer> m_voice;
+    QHash<int, SpokenSentence> m_spoken;
+    QHash<int, QString> m_failed;
+    QList<int> m_wanted;  // still to deliver, in order
+    QList<int> m_coming;  // what the voice has still to say, in order
+    bool m_voiceEnded = true;
+    bool m_voiceOk = true;
+    QString m_voiceError;
+    bool m_running = false;
+    bool m_held = false;
+    quint64 m_run = 0;
 };
 
 class QwenSynthesizer : public Synthesizer {

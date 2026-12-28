@@ -131,6 +131,13 @@ public:
     explicit Narrator(QObject *parent = nullptr);
     ~Narrator() override;
 
+    // Reads from now on with this voice and these local tools only, and
+    // leaves no trace: nothing is saved to or read from the audio cache, no
+    // setting is changed, and no server is asked, whatever is set
+    // otherwise. The voice's own files go in directory. Kokoro only; for the
+    // screen reader, right after the narrator is made.
+    void setTransient(const VoiceSettings &voice, const QString &directory);
+
     void setBook(BookPtr book);
     BookPtr book() const { return m_book; }
 
@@ -284,6 +291,7 @@ private:
     void restart();
     void settingsChanged();
     void ensureSynthesizer();
+    void saveSettings();
     void setPreviewing(bool previewing);
     // Counts what was heard since the last check and pauses if the stream
     // reached the sleep timer's stopping point; true when it did.
@@ -312,6 +320,8 @@ private:
     // Whether the synthesizer made reads through the server.
     bool m_throughServer = false;
     bool throughServer() const;
+    bool m_transient = false;
+    QString m_privateDirectory;
     AudioCache m_ownCache;
     AudioCache *m_cache = &m_ownCache;
     AudioPlayer m_player;

@@ -33,6 +33,10 @@
         <file alias="SyncNotice.qml">SyncNotice.qml</file>
         <file alias="ServerDialog.qml">ServerDialog.qml</file>
         <file alias="ServerIcon.qml">ServerIcon.qml</file>
+        <file alias="ScreenView.qml">ScreenView.qml</file>
+        <file alias="ScreenWindow.qml">ScreenWindow.qml</file>
+        <file alias="ScreenShield.qml">ScreenShield.qml</file>
+        <file alias="ScreenMessageWindow.qml">ScreenMessageWindow.qml</file>
         <file alias="skill.md">skill.md</file>
         <file alias="setup-kokoros.sh">setup-kokoros.sh</file>
         <file alias="setup-qwen.sh">setup-qwen.sh</file>

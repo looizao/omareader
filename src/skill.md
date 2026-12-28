@@ -7,7 +7,7 @@ description: Read ebooks (EPUB, PDF, FB2, DOCX, ODT, Markdown, HTML, TXT, and Ki
 
 omareader is an offline ebook reader for Omarchy that reads books aloud with
 Kokoros or, optionally, Qwen3-TTS on an NVIDIA GPU, and highlights each word
-as it's spoken. Its commands need no display.
+as it's spoken. Its commands need no display, except `screen` and `open`.
 
 | Command | What it does |
 | --- | --- |
@@ -25,6 +25,7 @@ as it's spoken. Its commands need no display.
 | `omareader setup --dictionary <from-to> [--dry-run]` | Installs one of FreeDict's bilingual dictionaries, such as `eng-por` (two-letter codes like `en-pt` work too), pinned and checksummed (uses the network) |
 | `omareader dictionaries [--available] [--json]` | The installed dictionaries (StarDict and dictd, found in omareader's folder, `~/.stardict/dic`, `/usr/share/stardict/dic` and `/usr/share/dictd`), or with `--available` every one setup can install |
 | `omareader lookup <word> [--json]` | What each installed dictionary says about the word, offline. A dictionary without the word as written is asked for its base form ("running" finds "run"); the headword shows which. Exits 1 when none has it |
+| `omareader screen [--region "X,Y WxH"] [--timings]` | Reads aloud the text in a part of the screen, over a frozen picture of it with each word lit. It takes over the keyboard and waits for the user to choose a region, so run it only when they ask. Needs a Wayland display, Kokoro, tesseract, grim, slurp and layer-shell-qt. Prints none of the text |
 | `omareader open [book]` | Opens the window |
 
 Every command exits 0 on success and 1 on failure, with the reason on stderr.
