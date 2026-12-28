@@ -13,6 +13,9 @@ ScreenReader::ScreenReader(const QString &directory, ScreenDesk *desk, Theme *th
     // Kokoro as the user has set it up, whichever engine reads their books.
     m_narrator.setTransient(VoiceSettings::load(Engine::Kokoro), directory);
     connect(&m_narrator, &Narrator::stateChanged, this, &ScreenReader::onNarrator);
+    // An error before it ever starts, such as no audio output, changes no
+    // state.
+    connect(&m_narrator, &Narrator::errorChanged, this, &ScreenReader::onNarrator);
     connect(&m_narrator, &Narrator::positionChanged, this, &ScreenReader::updateHighlight);
     connect(&m_narrator, &Narrator::wordChanged, this, &ScreenReader::updateHighlight);
     // Heard to the end: the screen is given back.
