@@ -325,7 +325,7 @@ public:
         done(true);
     }
     void stopTurning() override {}
-    Target target{"window", false};
+    Target target{"window", false, {}};
     std::function<void(int)> scroll;
     QList<int> turned;
     QList<Output> list{{"FAKE-1", QRect(100, 50, 800, 600)}};
@@ -348,7 +348,7 @@ public:
         ++turns;
         const bool safe = turns <= mostTurns;
         if (safe)
-            y = qBound(0, y + notches * notch, fixture.end());
+            y = qBound(0, y + qBound(-mostNotches, notches, mostNotches) * notch, fixture.end());
         QTimer::singleShot(0, &context, [done, safe] { done(safe); });
     }
     void uncover(const std::function<void()> &done) override {
@@ -360,6 +360,7 @@ public:
     int notch = 57;
     int turns = 0;
     int mostTurns = 1000000;
+    int mostNotches = 1000000; // that it follows at a time
     QRect covered;
     bool uncovered = false;
     QObject context;
@@ -6958,6 +6959,7 @@ private slots:
         QTest::newRow("from the end") << 100000 << 57 << true;
         QTest::newRow("turned the other way round") << 700 << -57 << false;
         QTest::newRow("a coarse wheel") << 900 << 180 << true;
+        QTest::newRow("short of a long turn") << 1500 << 58 << false;
     }
 
     void scrollingTakesTheWholePageAndGoesBack() {
@@ -6972,12 +6974,14 @@ private slots:
         FakePlace place(fixture, qMin(from, fixture.end()));
         const int found = place.y;
         place.notch = notch;
+        if (notch == 58)
+            place.mostNotches = 12;
         if (covered)
             place.covered = QRect(200, ScrollFixture::ViewHeight - 60, 300, 46);
         ScreenScroll scroll(&place);
         scroll.hurryForTests(15);
         QSignalSpy finished(&scroll, &ScreenScroll::finished);
-        scroll.start(covered ? 66 : 0, {});
+        scroll.start(covered ? 66 : 0, 0, {});
         QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, 40000);
         QCOMPARE(finished.first().first().value<ScreenScroll::End>(), ScreenScroll::Bottom);
         QVERIFY(scroll.fromTop());
@@ -6992,6 +6996,37 @@ private slots:
                     QFAIL(qPrintable(QString("row %1 of the page is not itself, at %2").arg(row).arg(x)));
     }
 
+    // An outline beside the page that scrolls a little by itself, as Google
+    // Docs has: it is not the page coming back.
+    void scrollingIsNotFooledByASidePanel() {
+        ScrollFixture fixture = scrollFixtures().first();
+        fixture.view = [page = fixture.page](int y) {
+            QImage view(ScrollFixture::ViewWidth, ScrollFixture::ViewHeight, QImage::Format_RGB32);
+            view.fill(Qt::white);
+            QPainter painter(&view);
+            painter.drawImage(270, 0, page, 40, y, 440, ScrollFixture::ViewHeight);
+            QFont font("DejaVu Sans");
+            font.setPixelSize(13);
+            painter.setFont(font);
+            const int gone = y > 1500 ? 40 : 0;
+            for (int i = 0; i < 40; ++i)
+                painter.drawText(8, 20 + i * 22 - gone, QString("Section %1 of the outline, at length").arg(i * 7919 % 1000));
+            return view;
+        };
+        FakePlace place(fixture, 1100);
+        place.notch = 100; // more than the panel goes
+        ScreenScroll scroll(&place);
+        scroll.hurryForTests(15);
+        QSignalSpy finished(&scroll, &ScreenScroll::finished);
+        scroll.start(0, 0, {});
+        QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, 30000);
+        QCOMPARE(finished.first().first().value<ScreenScroll::End>(), ScreenScroll::Bottom);
+        QVERIFY2(scroll.area().left() > 120, qPrintable(QString::number(scroll.area().left())));
+        QCOMPARE(scroll.page().height(), fixture.page.height());
+        QVERIFY2(std::abs(place.y - 1100) <= 55, qPrintable(QString::number(place.y)));
+        QVERIFY(scroll.restored());
+    }
+
     void scrollingStopsWhereItShould() {
         const ScrollFixture fixture = scrollFixtures().first();
         auto run = [&](FakePlace &place, const ScreenScroll::Limits &limits, int askAfter = -1) {
@@ -7003,7 +7038,7 @@ private slots:
                 if (++grown == askAfter)
                     scroll.readNow();
             });
-            scroll.start(0, limits);
+            scroll.start(0, 0, limits);
             if (!QTest::qWaitFor([&] { return finished.count() == 1; }, 30000))
                 return std::tuple(-1, 0, false);
             return std::tuple(int(finished.first().first().value<ScreenScroll::End>()), scroll.page().height(), scroll.restored());
@@ -7048,7 +7083,7 @@ private slots:
         ScreenScroll scroll(&place);
         scroll.hurryForTests(15);
         QSignalSpy finished(&scroll, &ScreenScroll::finished);
-        scroll.start(0, {});
+        scroll.start(0, 0, {});
         QTRY_VERIFY_WITH_TIMEOUT(place.turns >= 4, 10000);
         scroll.cancel();
         const int turns = place.turns;
@@ -7680,7 +7715,7 @@ private slots:
 
         // Nothing is turned over a terminal, or where there is no window.
         for (const auto &[target, words] : QList<std::pair<ScreenDesk::Target, QString>>{
-                 {{"foot", true}, "terminal"}, {{"", false}, "no window"}}) {
+                 {{"foot", true, {}}, "terminal"}, {{"", false, {}}, "no window"}}) {
             desk.target = target;
             desk.turned.clear();
             ScreenReader refused(session->directory(), &desk, &theme);
@@ -7689,9 +7724,23 @@ private slots:
             QVERIFY2(refused.message().contains(words), qPrintable(refused.message()));
             QVERIFY(desk.turned.isEmpty());
         }
+        // A part of the page in the middle of its window still brings all of
+        // it, first line and last, at the width of the part.
+        desk.target = {"window", false, region};
+        y = 0;
+        show();
+        {
+            ScreenReader part(session->directory(), &desk, &theme);
+            part.keepQuietForTests();
+            part.begin(QRect(region.left() + fixture.column.left() - 6, region.top() + 200, 460, 220), true);
+            QTRY_VERIFY_WITH_TIMEOUT(!part.text().isEmpty(), 60000);
+            QCOMPARE(part.scroll().area().top() + part.scroll().page().height(), fixture.page.height());
+            QVERIFY(part.region().width() <= 460);
+            QCOMPARE(part.text().book()->sentenceWords(0).first(), QString("1"));
+        }
         // Another window comes up while it is taken: nothing more is turned,
         // and what there is of the page is read, and said to be short.
-        desk.target = {"window", false};
+        desk.target = {"window", false, {}};
         y = 0;
         show();
         desk.turned.clear();

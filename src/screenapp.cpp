@@ -170,20 +170,26 @@ public:
                     .arg(top["address"].toString())
                     .arg(at.at(0).toInt()).arg(at.at(1).toInt()).arg(size.at(0).toInt()).arg(size.at(1).toInt())
                     .arg(top["workspace"].toObject()["id"].toInt()),
-                terminal.match(top["class"].toString()).hasMatch()};
+                terminal.match(top["class"].toString()).hasMatch(),
+                QRect(at.at(0).toInt(), at.at(1).toInt(), size.at(0).toInt(), size.at(1).toInt())};
     }
 
     // The reader's window, which takes the mouse and the keyboard while a
     // page is scrolled under it.
     void setWindow(QQuickWindow *window) {
         m_window = window;
-        m_inside = false;
         window->installEventFilter(this);
     }
 
+    // Coming back into the window, the pointer had left it for the spot; only
+    // moving in it, it hadn't.
     bool eventFilter(QObject *object, QEvent *event) override {
-        if (object == m_window && (event->type() == QEvent::Enter || event->type() == QEvent::Leave))
-            m_inside = event->type() == QEvent::Enter;
+        const bool entered = event->type() == QEvent::Enter;
+        if (object == m_window && m_heard && (entered || event->type() == QEvent::MouseMove)) {
+            const QPointF away = static_cast<QSinglePointEvent *>(event)->position() - m_end;
+            if (std::abs(away.x()) < 1 && std::abs(away.y()) < 1)
+                QTimer::singleShot(0, this, [heard = std::exchange(m_heard, nullptr), entered] { heard(entered); });
+        }
         return false;
     }
 
@@ -210,6 +216,7 @@ public:
     void stopTurning() override {
         ++m_turn;
         m_turned = nullptr;
+        m_heard = nullptr;
         if (m_open)
             letThrough(false);
     }
@@ -230,19 +237,29 @@ private:
     }
 
     // The window takes the mouse everywhere but at the one spot the wheel is
-    // turned over, and there only while it is. Each change counts once the
-    // compositor shows it does: when the pointer, put on that spot, leaves
-    // the window or enters it again.
+    // turned over, and there only while it is. The pointer is never left on
+    // that spot: it is put there, the wheel turned and it is taken away
+    // again in one go, so a click of the user's own has no moment to land
+    // there. Each change of the window counts once the compositor shows it
+    // does, by whether the pointer leaves the window on such a visit.
     void open() {
-        untilInside(true, [this] {
-            letThrough(true);
-            untilInside(false, [this] {
-                m_wheel->turn(m_notches);
-                ScreenWheel::settle();
-                letThrough(false);
-                untilInside(true, [this] { finish(true); });
-            });
+        letThrough(true);
+        untilOpen(true, [this] {
+            visit(m_notches);
+            letThrough(false);
+            untilOpen(false, [this] { finish(true); });
         });
+    }
+
+    // Each visit ends somewhere else, so what the window hears of it can't be
+    // taken for an earlier one or for the user's own hand.
+    void visit(int notches) {
+        m_end = m_place + QPointF(0, Away + 3 * (++m_visits % 6));
+        m_wheel->point(m_place);
+        if (notches)
+            m_wheel->turn(notches);
+        m_wheel->point(m_end);
+        ScreenWheel::settle();
     }
 
     void letThrough(bool open) {
@@ -256,25 +273,31 @@ private:
         m_window->requestUpdate();
     }
 
-    void untilInside(bool inside, const std::function<void()> &then) {
+    void untilOpen(bool open, const std::function<void()> &then) {
         m_waited.start();
-        poke(inside, then);
+        tryOut(open, then);
     }
 
-    void poke(bool inside, const std::function<void()> &then) {
-        // A move to where it already is wouldn't be one.
-        m_nudge = !m_nudge;
-        m_wheel->point(m_place + QPointF(m_nudge ? 0.5 : -0.5, 0));
-        ScreenWheel::settle();
-        QTimer::singleShot(PokeMs, this, [this, turn = m_turn, inside, then] {
+    void tryOut(bool open, const std::function<void()> &then) {
+        auto heard = [this, turn = m_turn, open, then](bool isOpen) {
             if (turn != m_turn)
                 return;
-            if (m_inside == inside)
+            if (isOpen == open)
                 then();
             else if (m_waited.elapsed() > AnsweredMs)
                 finish(false);
             else
-                poke(inside, then);
+                QTimer::singleShot(4, this, [this, turn, open, then] {
+                    if (turn == m_turn)
+                        tryOut(open, then);
+                });
+        };
+        visit(0);
+        m_heard = heard;
+        // With no answer, such as when a menu came over it, it is asked again.
+        QTimer::singleShot(AnswerInMs, this, [this, visit = m_visits, heard, open] {
+            if (visit == m_visits && std::exchange(m_heard, nullptr))
+                heard(!open);
         });
     }
 
@@ -290,7 +313,8 @@ private:
 
     static constexpr int Spot = 4;
     static constexpr int LetGoMs = 5000;
-    static constexpr int PokeMs = 8;
+    static constexpr int Away = 24;
+    static constexpr int AnswerInMs = 120;
     static constexpr int AnsweredMs = 1000;
     QPointer<QQuickWindow> m_window;
     std::unique_ptr<ScreenWheel> m_wheel;
@@ -300,8 +324,9 @@ private:
     int m_notches = 0;
     quint64 m_turn = 0;
     bool m_open = false;
-    bool m_inside = false; // the pointer, in the window
-    bool m_nudge = false;
+    QPointF m_end; // of the last visit
+    int m_visits = 0;
+    std::function<void(bool)> m_heard; // whether that spot was open
     QElapsedTimer m_letGo, m_waited;
 
     static constexpr int FrameMs = 40;

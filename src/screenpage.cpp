@@ -105,10 +105,13 @@ public:
             const auto *line = reinterpret_cast<const QRgb *>(image.constScanLine(area.top() + y)) + area.left();
             for (int b = 0; b < Blocks; ++b) {
                 const int from = area.width() * b / Blocks, to = qMax(from + 1, area.width() * (b + 1) / Blocks);
-                int sum = 0;
-                for (int x = from; x < to; ++x)
+                // Some of the pixels do, on a large output: the same ones in
+                // both pictures.
+                const int stride = qMax(1, (to - from) / 60);
+                int sum = 0, count = 0;
+                for (int x = from; x < to; x += stride, ++count)
                     sum += qRed(line[x]) * 5 + qGreen(line[x]) * 9 + qBlue(line[x]) * 2;
-                m_shades[size_t(y) * Blocks + b] = float(sum) / float((to - from) * 16);
+                m_shades[size_t(y) * Blocks + b] = float(sum) / float(count * 16);
             }
         }
     }
@@ -144,6 +147,26 @@ public:
             for (int block = 0; block < Rows::Blocks; ++block)
                 m_fixed[size_t(y) * Rows::Blocks + block] =
                     a.ink(y, block) && b.ink(y, block) && same(a.at(y, block), b.at(y, block));
+        for (int block = 0; block < Rows::Blocks; ++block) {
+            std::vector<int> written;
+            for (int y = 0; y < b.height; ++y)
+                if (b.ink(y, block) && !fixed(y, block))
+                    written.push_back(y);
+            const size_t apart = qMax<size_t>(1, written.size() / 24);
+            for (size_t i = 0; i < written.size(); i += apart)
+                m_samples[block].push_back(written[i]);
+        }
+    }
+    // Whether it is worth looking at a distance closely, by a few of the
+    // rows. Most distances are out of the question at once.
+    bool possible(int shift, int block) const {
+        int seen = 0, agree = 0;
+        for (const int y : m_samples[block])
+            if (y + shift >= 0 && y + shift < a.height) {
+                ++seen;
+                agree += agrees(y, shift, block);
+            }
+        return seen < 6 || agree * 4 >= seen;
     }
     bool fixed(int y, int block) const { return m_fixed[size_t(y) * Rows::Blocks + block]; }
     // Whether a place of the second picture has ink here or where it would
@@ -178,6 +201,7 @@ public:
 
 private:
     std::vector<char> m_fixed;
+    std::vector<int> m_samples[Rows::Blocks];
 };
 
 QImage rgb(const QImage &image) {
@@ -241,6 +265,8 @@ ScreenStitcher::Move ScreenStitcher::between(const QImage &first, const QImage &
             continue;
         int agree = 0, blocks = 0;
         for (const int block : std::as_const(moving)) {
+            if (!pair.possible(shift, block))
+                continue;
             const Fit fit = pair.moved(shift, block);
             if (fit.supports()) {
                 agree += fit.agree;
@@ -361,6 +387,31 @@ void ScreenStitcher::findArea(const QImage &first, const QImage &second, int shi
         // More than a scroll bar is wide.
         return either >= 20 && both * 5 > either * 4;
     };
+    auto covered = [&](const QRgb *a, const QRgb *b) {
+        int other = 0;
+        for (int x = start; x < end; ++x)
+            other += differs(a[x], b[x]);
+        return other * 4 > (end - start) * 3;
+    };
+    // Whether a row is a bar's, going by what it says, what the same row
+    // says in the other picture, and what the page has for that place.
+    auto weigh = [&](const QRgb *row, const QRgb *same, const QRgb *page) {
+        const auto here = letters(row), there = letters(same), due = letters(page);
+        auto much = [](const std::vector<char> &ink) { return std::count(ink.cbegin(), ink.cend(), 1); };
+        if (alike(here, due))
+            return alike(here, there) ? 0 : -1;
+        // It stands still, or it is plain in both where the page has
+        // something. The empty box of a picture still to come isn't plain
+        // from side to side.
+        auto plain = [&](const QRgb *line) {
+            int other = 0;
+            for (int x = start; x < end; ++x)
+                other += std::abs(qGreen(line[x]) - qGreen(line[start])) > 6;
+            return other < 20;
+        };
+        const bool hidden = plain(row) && plain(same) && (much(due) >= 20 || covered(page, row)) && !covered(same, row);
+        return alike(here, there) || hidden ? 1 : 0;
+    };
     // A bar's rows say the same in both pictures; the page's say what was
     // further down. The bar goes as far as the first outnumber the second,
     // by as many rows as a line of small text for each line of it: fewer are
@@ -377,23 +428,12 @@ void ScreenStitcher::findArea(const QImage &first, const QImage &second, int shi
         }
         return size;
     };
-    int top = bar(qMin(height / 2, height - shift), [&](int y) {
-        const auto now = letters(is(y));
-        return int(alike(letters(was(y)), now)) - int(alike(letters(was(y + shift)), now));
-    });
-    int bottom = height - bar(qMin(height / 2, height - shift), [&](int row) {
+    int top = bar(height - shift, [&](int y) { return weigh(is(y), was(y), was(y + shift)); });
+    int bottom = height - bar(height - shift, [&](int row) {
         const int y = height - 1 - row;
-        const auto before = letters(was(y));
-        return int(alike(before, letters(is(y)))) - int(alike(before, letters(is(y - shift))));
+        return weigh(was(y), is(y), is(y - shift));
     });
-    // The bar's bare rows past its letters are of another colour than the
-    // page would have there, nearly all across.
-    auto covered = [&](const QRgb *a, const QRgb *b) {
-        int other = 0;
-        for (int x = start; x < end; ++x)
-            other += differs(a[x], b[x]);
-        return other * 4 > (end - start) * 3;
-    };
+    // Bare rows past its letters that changed colour with it.
     for (int most = top * 2; top < most && top + shift < height && covered(was(top + shift), is(top));)
         ++top;
     for (int most = height - (height - bottom) * 2; bottom > most && bottom - 1 >= shift

@@ -39,6 +39,7 @@ public:
         // showing there; empty when there is none, or no way to know.
         QString id;
         bool terminal = false;
+        QRect area = {}; // in the same layout; empty when not known
     };
     virtual Target under(const QPoint &place) const = 0;
     // Turns the mouse wheel this many notches, down when positive, over a
@@ -194,6 +195,7 @@ private:
     ScreenScroll::Limits m_limits;
     std::function<void(const QImage &)> m_grabbed;
     QString m_target;
+    QPoint m_wheelAt; // in the layout of all outputs
     QTimer m_timeout;
     Narrator m_narrator;
 

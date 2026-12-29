@@ -9,13 +9,18 @@ constexpr int LookMs = 45;
 // An app that hasn't moved by now isn't going to.
 constexpr int StartMs = 260;
 // A long turn isn't over before this.
-constexpr int LongMs = 500;
+constexpr int LongMs = 700;
 // Something on it keeps moving, such as a video: it is taken as it is.
 constexpr int RestMs = 1200;
 // For an app that adds to its end when it gets there.
 constexpr int AgainMs = 400;
-// The most turns to look for the top, or for where it was found.
+// The most turns to look for the top, or for where it was found, and the
+// longest of them in notches.
 constexpr int MostTurns = 40;
+constexpr int LongTurn = 160;
+// The page isn't kept from being read for longer than this to put it back.
+constexpr int ReturnMs = 12000;
+constexpr int Unknown = -1;
 
 bool identical(const QImage &a, const QImage &b, int hiddenRows) {
     if (a.isNull() || a.size() != b.size() || a.format() != b.format())
@@ -36,10 +41,11 @@ double ScreenScroll::screens() const {
     return height > 0 ? double(m_stitcher.position() + height) / height : 0;
 }
 
-void ScreenScroll::start(int hiddenRows, const Limits &limits) {
+void ScreenScroll::start(int hiddenRows, int showing, const Limits &limits) {
     clear();
     m_limits = limits;
     m_hidden = hiddenRows;
+    m_showing = showing;
     m_stitcher = ScreenStitcher(hiddenRows);
     m_direction = m_step = 1;
     m_notch = m_ahead = m_tries = m_lost = m_restMs = 0;
@@ -154,7 +160,7 @@ void ScreenScroll::climb() {
         descend();
         return;
     }
-    const int notches = qMin(20 << qMin(m_tries, 3), 160);
+    const int notches = qMin(20 << qMin(m_tries, 3), LongTurn);
     ++m_tries;
     turn(-notches, [this](const QImage &picture) {
         if (!identical(picture, m_before, m_hidden)
@@ -181,7 +187,9 @@ void ScreenScroll::descend() {
     }
     // Enough stays in sight to find it by, and what was at the edge is seen
     // again further in.
-    const int height = qMin(m_stitcher.area().bottom() + 1, m_latest.height() - m_hidden) - m_stitcher.area().top();
+    int height = qMin(m_stitcher.area().bottom() + 1, m_latest.height() - m_hidden) - m_stitcher.area().top();
+    if (m_stitcher.joined() == 0 && m_showing > 0)
+        height = qMin(height, m_showing);
     m_step = qMax(1, int(height * (m_stitcher.joined() ? 0.6 : 0.4) / m_notch));
     m_ahead = m_step;
     turn(m_step, [this](const QImage &picture) { onPicture(picture); });
@@ -192,7 +200,7 @@ void ScreenScroll::onPicture(const QImage &picture) {
     case ScreenStitcher::First:
     case ScreenStitcher::Joined: {
         if (m_home < 0) {
-            const auto move = ScreenStitcher::between(m_initial, picture, m_hidden);
+            const auto move = fromStart(picture);
             if (move.kind != ScreenStitcher::Move::Unknown)
                 m_home = m_stitcher.position() - move.rows;
         }
@@ -250,6 +258,8 @@ void ScreenScroll::end(End why) {
     m_why = why;
     m_ending = true;
     m_tries = 0;
+    m_at = Unknown;
+    m_returning.start();
     if (m_stitcher.position() == 0 && m_stitcher.joined() == 0 && m_stitcher.page().isEmpty())
         m_stitcher.add(why == Unmoved || m_latest.isNull() ? m_initial : m_latest);
     // The last picture may not be where the page got to, or the place is no
@@ -274,14 +284,22 @@ void ScreenScroll::end(End why) {
     });
 }
 
+// How far the page is from where it was found, by the page alone once it is
+// known where that is: a side panel can scroll a little of its own accord.
+ScreenStitcher::Move ScreenScroll::fromStart(const QImage &picture) const {
+    return ScreenStitcher::between(m_initial, picture, m_hidden, m_stitcher.joined() > 0 ? area() : QRect());
+}
+
 void ScreenScroll::restore() {
     if (m_why == Stopped || m_notch == 0) {
         m_restored = m_why == Unmoved;
         done();
         return;
     }
-    const auto away = ScreenStitcher::between(m_initial, m_latest, m_hidden);
-    const int off = int(std::lround(double(away.rows) / m_notch));
+    const auto away = fromStart(m_latest);
+    // A hair of tolerance, or halfway between two notches it would go to and
+    // fro.
+    const int off = std::abs(away.rows) * 20 <= m_notch * 11 ? 0 : int(std::lround(double(away.rows) / m_notch));
     if (away.kind == ScreenStitcher::Move::None || (away.kind == ScreenStitcher::Move::By && off == 0)) {
         // Less than a notch away is as near as a wheel gets.
         m_restored = true;
@@ -289,23 +307,40 @@ void ScreenScroll::restore() {
         return;
     }
     const auto again = [this](const QImage &) { restore(); };
-    if (++m_tries > MostTurns) {
+    if (++m_tries > 2 * MostTurns || m_returning.elapsed() > ReturnMs) {
         done();
-    } else if (away.kind == ScreenStitcher::Move::By) {
+        return;
+    }
+    if (away.kind == ScreenStitcher::Move::By) {
         turn(-off, again);
-    } else if (m_home < 0) {
+        return;
+    }
+    const int step = qMax(1, int(qMin(m_stitcher.area().height(), m_latest.height() - m_hidden) * 0.6 / m_notch));
+    if (m_home < 0) {
         // It was further down than the page was taken to.
-        turn(qMax(1, int(m_latest.height() * 0.6 / m_notch)), again);
-    } else if (m_tries == 1 && m_stitcher.position() > m_home) {
+        turn(step, again);
+        return;
+    }
+    // In one go, which not every app follows all the way. Then it is lost on
+    // the way, and found again from the top, from where it is known how far
+    // down it was.
+    if (m_at == Unknown && m_tries == 1 && m_stitcher.position() > m_home) {
         turn(-int(std::lround(double(m_stitcher.position() - m_home) / m_notch)), again);
-    } else if (m_tries < 4 && m_fromTop) {
-        // Lost on the way: from the top it is known how far down it was.
-        const int down = int(std::lround(double(m_home) / m_notch));
-        turn(-2 * (down + int(m_stitcher.position() / m_notch)), [this, down, again](const QImage &) {
-            if (down > 0)
-                turn(down, again);
-            else
+    } else if (m_at == Unknown) {
+        turn(-LongTurn, [this](const QImage &picture) {
+            if (ScreenStitcher::between(m_before, picture, m_hidden).kind == ScreenStitcher::Move::None)
+                m_at = 0;
+            restore();
+        });
+    } else if (m_at < m_home) {
+        turn(step, [this](const QImage &picture) {
+            const auto move = ScreenStitcher::between(m_before, picture, m_hidden);
+            if (move.kind == ScreenStitcher::Move::By && move.rows > 0) {
+                m_at += move.rows;
                 restore();
+            } else {
+                done();
+            }
         });
     } else {
         done();

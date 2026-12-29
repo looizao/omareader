@@ -183,6 +183,14 @@ void ScreenReader::takePage() {
         return;
     }
     m_target = target.id;
+    m_wheelAt = m_picked.center();
+    // The page's first and last lines may only ever show above and below
+    // what was picked, so it is taken as tall as its window. What doesn't
+    // scroll there is left out later.
+    const QRect tall(m_picked.x(), target.area.y(), m_picked.width(), target.area.height());
+    const int picked = m_picked.intersected(m_output.geometry).height();
+    if (target.area.isValid())
+        m_picked = tall.intersected(m_output.geometry);
     m_uncovered = false;
     m_region = QRectF(m_picked.intersected(m_output.geometry).translated(-m_output.geometry.topLeft()));
     emit pictureChanged();
@@ -192,12 +200,12 @@ void ScreenReader::takePage() {
     // bottom of it, where the pictures leave it out.
     const double height = m_output.geometry.height();
     const bool beside = m_region.bottom() + BarGap + BarHeight <= height - 6 || m_region.top() - BarGap - BarHeight >= 6;
-    m_grabbed = [this, beside](const QImage &picture) {
+    m_grabbed = [this, beside, picked](const QImage &picture) {
         if (picture.isNull()) {
             fail(tr("The screen could not be captured."), true);
             return;
         }
-        m_scroll.start(beside ? 0 : int(std::ceil((BarHeight + 20) * scale())), m_limits);
+        m_scroll.start(beside ? 0 : int(std::ceil((BarHeight + 20) * scale())), int(picked * scale()), m_limits);
     };
     // Once the window over it is up. This first picture is only for the
     // output's scale.
@@ -215,11 +223,11 @@ void ScreenReader::grab(const std::function<void(const QImage &)> &done) {
 
 void ScreenReader::turn(int notches, const std::function<void(bool)> &done) {
     // Looked at each time: another window there would be scrolled instead.
-    if (m_desk->under(m_picked.center()).id != m_target) {
+    if (m_desk->under(m_wheelAt).id != m_target) {
         done(false);
         return;
     }
-    m_desk->turn(m_region.center(), notches, done);
+    m_desk->turn(m_wheelAt - m_output.geometry.topLeft(), notches, done);
 }
 
 void ScreenReader::uncover(const std::function<void()> &done) {

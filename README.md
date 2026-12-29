@@ -548,13 +548,14 @@ o.bind("SUPER + ALT + SHIFT + R", "Read the whole page aloud", "omareader screen
 ```
 
 It goes to the top of the page and scrolls down to its end, taking pictures as
-it goes, puts the page back where it was, and then reads from the top: about a
-second for each screen of it. Meanwhile the bar counts the screens; Enter
+it goes, puts the page back where it was, and then reads from the top: a second
+or two for each screen of it. Meanwhile the bar counts the screens; Enter
 reads what there is so far, and Esc stops at once and leaves the page where it
 got to. The frozen page follows the voice. Look around in it with the wheel or
 ↑, ↓, Page Up and Page Down; it follows again once the reading is in sight.
 
-- Choose the page, or just click its window. Toolbars, side panels and
+- Choose the page, or just click its window. The page is taken at the width
+  you choose and the full height of its window. Toolbars, side panels and
   headers that stay in place while it scrolls are left out by themselves. In a
   document with sheets, a header or footer they repeat is read once and page
   numbers not at all.
@@ -565,6 +566,8 @@ got to. The frozen page follows the voice. Look around in it with the wheel or
   such as past a stretch of blank page taller than the window, it ends there
   and says so in the bar. It also stops when another window comes in between,
   after 50 screens or a minute.
+- Zoom in first where the letters are tiny, as in a PDF shown a whole sheet at
+  a time: below about 10 pixels tall they can't be recognised well.
 - Terminals aren't scrolled, as the wheel can mean keys to the program in one.
   It needs Hyprland.
 

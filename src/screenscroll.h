@@ -50,7 +50,9 @@ public:
     explicit ScreenScroll(ScreenPlace *place, QObject *parent = nullptr);
 
     // hiddenRows at the bottom of the pictures are under the reader's bar.
-    void start(int hiddenRows, const Limits &limits);
+    // showing is about how many rows of the page are in sight at once, as
+    // far as is known before it has moved.
+    void start(int hiddenRows, int showing, const Limits &limits);
     // Ends the page here, and goes back to where it was.
     void readNow();
     // Turns nothing more and says nothing more.
@@ -89,15 +91,17 @@ private:
     void recover(bool still);
     void end(End why);
     void restore();
+    ScreenStitcher::Move fromStart(const QImage &picture) const;
     void done();
 
     ScreenPlace *m_place;
     Limits m_limits;
     ScreenStitcher m_stitcher;
     QTimer m_wait;
-    QElapsedTimer m_clock, m_resting;
+    QElapsedTimer m_clock, m_resting, m_returning;
     quint64 m_run = 0; // answers to an earlier one are dropped
     int m_hidden = 0;
+    int m_showing = 0;
     int m_hurry = 1;
     int m_restMs = 0;  // the least a turn takes
     QImage m_initial;  // as it was found
@@ -110,6 +114,7 @@ private:
     int m_ahead = 0;   // notches turned since the last picture that joined
     int m_tries = 0;
     int m_lost = 0;    // turns taken to find it again
+    int m_at = -1;     // the page's row at the top on the way back, if known
     int m_home = -1;   // the page's row at the top when it was found
     bool m_fromTop = false;
     bool m_restored = false;
