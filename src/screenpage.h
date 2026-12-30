@@ -73,6 +73,10 @@ public:
     // with nothing in the way, or, without one, what can be trusted.
     void finish(const QImage &last = {});
 
+    // Whether nothing is written in this many rows at the bottom of a
+    // picture that couldn't be joined.
+    bool plainBelow(const QImage &picture, int rows, int hiddenRows) const;
+
     // Where the page shows in the pictures; valid once two were joined, and
     // the whole picture until then.
     QRect area() const { return m_area; }
@@ -91,6 +95,7 @@ public:
                         const QRect &area = {});
 
 private:
+    static Move moveOf(const QImage &first, const QImage &second, int hiddenRows, const QRect &area);
     void findArea(const QImage &a, const QImage &b, int shift);
 
     int m_hidden = 0;

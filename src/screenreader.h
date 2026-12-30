@@ -40,6 +40,7 @@ public:
         QString id;
         bool terminal = false;
         QRect area = {}; // in the same layout; empty when not known
+        QString title = {};
     };
     virtual Target under(const QPoint &place) const = 0;
     // Turns the mouse wheel this many notches, down when positive, over a
@@ -195,6 +196,7 @@ private:
     ScreenScroll::Limits m_limits;
     std::function<void(const QImage &)> m_grabbed;
     QString m_target;
+    QString m_title; // of the window the page is in
     QPoint m_wheelAt; // in the layout of all outputs
     QTimer m_timeout;
     Narrator m_narrator;

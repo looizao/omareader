@@ -47,7 +47,8 @@ void onSignal(int) {
 }
 
 // Hyprland's own list of what is open, asked for on its socket. Nothing in
-// the answer is kept but where the windows are and what kind they are.
+// the answer is kept but where the windows are, what kind they are and, of
+// the one being read, its title.
 QJsonArray hyprland(const QByteArray &question) {
     const QString signature = qEnvironmentVariable("HYPRLAND_INSTANCE_SIGNATURE");
     if (signature.isEmpty())
@@ -171,7 +172,8 @@ public:
                     .arg(at.at(0).toInt()).arg(at.at(1).toInt()).arg(size.at(0).toInt()).arg(size.at(1).toInt())
                     .arg(top["workspace"].toObject()["id"].toInt()),
                 terminal.match(top["class"].toString()).hasMatch(),
-                QRect(at.at(0).toInt(), at.at(1).toInt(), size.at(0).toInt(), size.at(1).toInt())};
+                QRect(at.at(0).toInt(), at.at(1).toInt(), size.at(0).toInt(), size.at(1).toInt()),
+                top["title"].toString()};
     }
 
     // The reader's window, which takes the mouse and the keyboard while a

@@ -555,10 +555,19 @@ got to. The frozen page follows the voice. Look around in it with the wheel or
 ↑, ↓, Page Up and Page Down; it follows again once the reading is in sight.
 
 - Choose the page, or just click its window. The page is taken at the width
-  you choose and the full height of its window. Toolbars, side panels and
-  headers that stay in place while it scrolls are left out by themselves. In a
-  document with sheets, a header or footer they repeat is read once and page
-  numbers not at all.
+  you choose and the full height of its window.
+- Only the title and the text of the page are read. The browser's tabs and
+  address, an editor's menus and rulers, the site's menus, panels beside the
+  text, captions the text runs around, share buttons, an article's list of
+  references and the foot of the page are left out. It works this out from how
+  the page is laid out, so an unusual one can bring something extra; a page it
+  can't make sense of is read whole. A title that isn't written on the page,
+  such as the name of a Google Doc, comes from the window's title and is said
+  with nothing lit.
+- To have everything in a place read, choose just that place with
+  `omareader screen`, without the whole page.
+- In a document with sheets, a header or footer they repeat is read once and
+  page numbers not at all.
 - It turns the mouse wheel over the middle of what you chose, and never clicks
   or types. The app can tell that it was scrolled: a chat may mark messages as
   read, and a page may load more as it goes.
@@ -568,6 +577,8 @@ got to. The frozen page follows the voice. Look around in it with the wheel or
   after 50 screens or a minute.
 - Zoom in first where the letters are tiny, as in a PDF shown a whole sheet at
   a time: below about 10 pixels tall they can't be recognised well.
+- In a narrow window Google Docs cuts the lines off at its right edge while its
+  outline is open. Close the outline, or make the window wider, first.
 - Terminals aren't scrolled, as the wheel can mean keys to the program in one.
   It needs Hyprland.
 
@@ -775,7 +786,8 @@ omareader skill install                  # agent skill for ~/.claude/skills
   word being heard. The view (`src/ScreenView.qml`) is a layer surface over
   the output. For a whole page, `src/screenscroll.cpp` decides what to turn
   and when, `src/screenwheel.cpp` turns the wheel with a virtual pointer that
-  can do nothing else, `src/screenpage.cpp` joins the pictures and keeps the
+  can do nothing else, `src/screencontent.cpp` picks the page's title and
+  text out of what was recognised, `src/screenpage.cpp` joins the pictures and keeps the
   page compressed in memory, and `src/screenrecogniser.cpp` recognises it
   piece by piece while the rest is still being taken.
 - `src/exporter.cpp` synthesises the book for exports and pipes the

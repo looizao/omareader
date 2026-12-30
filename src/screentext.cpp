@@ -425,7 +425,7 @@ QList<RecognisedWord> ScreenText::withoutSheets(QList<RecognisedWord> words, dou
             const double taller = qMax(line.box.height(), before.box.height());
             const double gap = line.box.top() - before.box.bottom();
             const double right = reach(before);
-            line.words.first().continues =
+            line.words.first().continues |=
                 gap > taller && gap < 600 * pixelRatio && line.words.first().text.at(0).isLower()
                 && !endsSentence(before.words.last().text) && taller < shorter * 1.5
                 && std::abs(line.box.left() - before.box.left()) < taller * 1.5
@@ -439,7 +439,8 @@ QList<RecognisedWord> ScreenText::withoutSheets(QList<RecognisedWord> words, dou
 QList<QRectF> ScreenText::wordBoxes(int paragraph, int start, int end) const {
     QList<QRectF> boxes;
     for (const Piece &piece : m_pieces.value(paragraph)) {
-        if (piece.start >= end || piece.end <= start)
+        // A title that is only said has no place.
+        if (piece.start >= end || piece.end <= start || piece.box.isEmpty())
             continue;
         // As tall as its line, so the highlight doesn't jump up and down
         // between words with and without tall letters.
@@ -453,7 +454,8 @@ QList<QRectF> ScreenText::lineBoxes(int paragraph, int start, int end) const {
     QList<QRectF> boxes;
     int line = -1;
     for (const Piece &piece : m_pieces.value(paragraph)) {
-        if (piece.start >= end || piece.end <= start)
+        // A title that is only said has no place.
+        if (piece.start >= end || piece.end <= start || piece.box.isEmpty())
             continue;
         const QRectF whole = m_lines.at(piece.line);
         const QRectF box(piece.box.left(), whole.top(), piece.box.width(), whole.height());

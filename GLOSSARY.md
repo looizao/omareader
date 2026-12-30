@@ -19,6 +19,7 @@ _Avoid_: Screenshot, overlay, snapshot
 **Whole page**:
 All of what scrolls in a chosen region, taken by scrolling it and joining the
 pictures into one tall **Frozen picture**. One page or document tab at a time.
+Its title and text are read, not the menus and panels around them.
 _Avoid_: Scrolling screenshot, long capture
 
 **RSVP**:

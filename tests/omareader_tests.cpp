@@ -81,6 +81,7 @@
 #include "screenfixtures.h"
 #include "screenimage.h"
 #include "screenreader.h"
+#include "screencontent.h"
 #include "screenscroll.h"
 #include "screensession.h"
 #include "screentext.h"
@@ -7090,6 +7091,318 @@ private slots:
         QTest::qWait(500);
         QCOMPARE(place.turns, turns);
         QCOMPARE(finished.count(), 0);
+    }
+
+    void windowTitlesNameThePage() {
+        const struct { const char *window, *text; bool document, browser; } cases[] = {
+            {"Harbour meeting - Google Docs - Google Chrome", "Harbour meeting", true, true},
+            {"Notes - May - Google Docs — Mozilla Firefox", "Notes - May", true, true},
+            {"Google Docs - Harbour meeting", "Harbour meeting", true, false},
+            {"The harbour gets a new crane | The Coast Times - Google Chrome", "The harbour gets a new crane", false, true},
+            {"(3) Lighthouse - Wikipedia - Chromium", "Lighthouse", false, true},
+            {"Farol – Wikipédia, a enciclopédia livre — Mozilla Firefox", "Farol", false, true},
+            // No title at all.
+            {"Untitled document - Google Docs - Google Chrome", "", true, true},
+            {"paper.pdf - Google Chrome", "", false, true},
+            {"localhost:8000/page.html - Google Chrome", "", false, true},
+            {"Report for May.docx - Word - Google Chrome", "Report for May", true, true},
+            {"", "", false, false},
+        };
+        for (const auto &one : cases) {
+            const auto title = ScreenContent::title(QString::fromUtf8(one.window));
+            QCOMPARE(title.text, QString::fromUtf8(one.text));
+            QCOMPARE(title.document, one.document);
+            QCOMPARE(title.browser, one.browser);
+        }
+    }
+
+    // The words of a window as they come from Tesseract, written here piece
+    // by piece: what is read of them, a line for each paragraph.
+    void pagesAreReadWithoutWhatIsAroundThem() {
+        QList<RecognisedWord> words;
+        int line = 0;
+        auto put = [&](double x, double y, double size, const QString &text, int block = 1) {
+            ++line;
+            for (const QString &word : text.split(' ')) {
+                const double width = word.size() * size * 0.55;
+                words << RecognisedWord{word, QRectF(x, y, width, size), 95, block, block, line};
+                x += width + size * 0.4;
+            }
+        };
+        auto row = [&](double y, double size, const QList<std::pair<double, QString>> &items) {
+            for (const auto &[x, text] : items)
+                put(x, y, size, text);
+        };
+        auto browser = [&](const QString &tab) {
+            row(12, 12, {{40, tab}, {300, "Mail"}, {540, "Calendar"}});
+            put(100, 50, 12, "example.com/harbour/crane?id=1");
+        };
+        auto read = [&](const QString &window) {
+            const auto text = ScreenText::fromWords(ScreenText::withoutSheets(
+                ScreenContent::pick(std::exchange(words, {}), ScreenContent::title(window)), 1));
+            QStringList said;
+            for (const Paragraph &paragraph : text.book()->chapters.first().paragraphs)
+                said << paragraph.text;
+            return said;
+        };
+        const QString met = "The committee met on Tuesday to agree on the plan for the old harbour.";
+        const QString crane = "The first question was the crane, which has not lifted a thing since spring.";
+        const QString lamp = "Two boats reported that the lamp goes out when it rains, so it will be replaced.";
+
+        // An editor whose document is too short to scroll: all of its window
+        // was taken. Its name is said, as it isn't written on the page.
+        auto editor = [&] {
+            browser("Harbour meeting - G");
+            row(100, 17, {{60, "Harbour meeting"}, {1500, "Share"}});
+            row(130, 11, {{60, "File"}, {100, "Edit"}, {140, "View"}, {180, "Insert"}, {230, "Format"}, {290, "Tools"}});
+            row(165, 11, {{50, "100%"}, {110, "Normal text"}, {210, "Arial"}, {270, "11"}, {1400, "Editing"}});
+            row(195, 9, {{560, "1"}, {660, "2"}, {760, "3"}, {860, "4"}, {960, "5"}});
+            row(240, 11, {{20, "Document tabs"}});
+            row(270, 11, {{20, "Tab 1"}});
+        };
+        editor();
+        row(301, 11, {{20, "Decisions"}});
+        put(560, 300, 20, "Decisions");
+        put(560, 350, 14, met);
+        put(560, 390, 14, crane);
+        QCOMPARE(read("Harbour meeting - Google Docs - Google Chrome"), QStringList({"Harbour meeting", "Decisions", met, crane}));
+        // The same with nothing but a list on it.
+        editor();
+        put(560, 300, 14, "Milk");
+        put(560, 330, 14, "Two lemons");
+        put(560, 360, 14, "Bread");
+        const QString list = read("Harbour meeting - Google Docs - Google Chrome").join(' ');
+        QCOMPARE(list, QString("Harbour meeting Milk Two lemons Bread"));
+        // A name the document begins with is said once.
+        put(560, 300, 20, "Harbour meeting");
+        put(560, 350, 14, met);
+        QCOMPARE(read("Harbour meeting - Google Docs - Google Chrome"), QStringList({"Harbour meeting", met}));
+
+        // A newspaper: its sections, a panel beside the text, buttons, a
+        // caption the text runs around, and what is at its foot.
+        auto news = [&] {
+            row(20, 14, {{40, "The Coast Times"}, {240, "News"}, {320, "Sport"}, {400, "Weather"}, {490, "Culture"}});
+            put(300, 90, 12, "Home > News > The harbour gets a new crane");
+            put(300, 130, 36, "The harbour gets");
+            put(300, 172, 36, "a new crane");
+            row(230, 13, {{300, "By Ana Prado"}, {480, "Share"}, {560, "Save"}, {640, "12 comments"}});
+            const QStringList panel{"Most read", "Five boats for beginners", "Why the ferry is late", "The best fish soup"};
+            for (int i = 0; i < panel.size(); ++i)
+                put(1100, 134 + i * 31, 14, panel.at(i), 7);
+            put(300, 280, 16, met);
+            put(300, 306, 16, "Nobody objected.");
+            put(300, 350, 16, "The new machine is a smaller one,");
+            put(300, 376, 16, "and the pier stays open while it is");
+            put(300, 402, 16, "Assembled by its makers in the spring.");
+            put(670, 357, 12, "The pier seen from the", 9);
+            put(670, 373, 12, "north side at low tide", 9);
+            put(670, 389, 12, "on a clear day", 9);
+            put(300, 450, 16, crane);
+            put(300, 500, 24, "What comes next");
+            put(300, 540, 16, lamp);
+        };
+        const QStringList article{"The harbour gets a new crane", met + " Nobody objected.",
+                                  "The new machine is a smaller one, and the pier stays open while it is Assembled by its makers in the spring.",
+                                  crane, "What comes next", lamp};
+        news();
+        put(300, 700, 12, "About us");
+        row(720, 12, {{300, "Contact"}, {420, "Privacy"}, {540, "Terms"}});
+        put(300, 750, 12, "© 2026 The Coast Times and its owners in the city");
+        // One to a line, so a difference shows where it is.
+        QCOMPARE(read("The harbour gets a new crane | The Coast Times - Google Chrome").join('\n'), article.join('\n'));
+        // With no title to go by, from under the last bar.
+        news();
+        const QStringList untitled = read("");
+        QVERIFY2(untitled.contains(met + " Nobody objected.") && untitled.last() == lamp, qPrintable(untitled.join('/')));
+        QVERIFY2(untitled.filter("Sport").isEmpty() && untitled.filter("ferry").isEmpty() && untitled.filter("tide").isEmpty(),
+                 qPrintable(untitled.join('/')));
+
+        // What is the text's own stays: a table, code with a remark beside
+        // it, and a short line at the end.
+        put(300, 100, 24, "Prices of the harbour");
+        put(300, 150, 16, met);
+        row(200, 16, {{300, "Boat"}, {500, "Day"}, {640, "Month"}});
+        row(226, 16, {{300, "Small"}, {500, "12"}, {640, "200"}});
+        row(252, 16, {{300, "Large"}, {500, "30"}, {640, "480"}});
+        put(300, 300, 16, crane);
+        put(300, 340, 16, "bool open = true;");
+        put(560, 340, 16, "// the pier is open for all of the boats now");
+        put(300, 380, 16, lamp);
+        put(300, 420, 16, "The end");
+        const QString prices = read("Prices of the harbour - Google Chrome").join(' ');
+        QCOMPARE(prices, QString("Prices of the harbour %1 Boat Day Month Small 12 200 Large 30 480 %2 bool open = true; "
+                                 "// the pier is open for all of the boats now %3 The end").arg(met, crane, lamp));
+
+        // Two columns of a paper are both its text.
+        for (int i = 0; i < 6; ++i)
+            put(100, 100 + i * 24, 14, met.left(60), 1);
+        for (int i = 0; i < 6; ++i)
+            put(700, 100 + i * 24, 14, lamp.left(60), 2);
+        const QString paper = read("paper.pdf").join(' ');
+        QCOMPARE(paper.count("committee"), 6);
+        QCOMPARE(paper.count("boats"), 6);
+        QVERIFY(paper.lastIndexOf("committee") < paper.indexOf("boats"));
+
+        // Not a sentence in it and not a browser's: all of it, as it was.
+        row(100, 14, {{40, "Volume"}, {200, "Bass"}, {360, "Treble"}});
+        QCOMPARE(read("Mixer").join(' '), QString("Volume Bass Treble"));
+        QVERIFY(ScreenContent::pick({}, {}).isEmpty());
+    }
+
+    // A site's banner scrolls away, and only then do its menu and the panels
+    // on both sides stay where they are: most of what there is to see moves
+    // less than the text does.
+    void scrollingFollowsTheTextAndNotThePanels() {
+        ScrollFixture fixture = scrollFixtures().first();
+        const QImage page = fixture.page;
+        const int banner = 91, wide = 1100, left = 330;
+        fixture.page = QImage(wide, page.height() + banner + 40, QImage::Format_RGB32);
+        fixture.view = [=](int y) {
+            QImage view(wide, ScrollFixture::ViewHeight, QImage::Format_RGB32);
+            view.fill(Qt::white);
+            QPainter painter(&view);
+            QFont font("DejaVu Sans");
+            font.setPixelSize(14);
+            painter.setFont(font);
+            painter.drawImage(left, banner + 40 - y, page.copy(40, 0, 440, page.height()));
+            const int stuck = qMax(0, banner - y);
+            painter.fillRect(0, stuck - banner, wide, banner, QColor("#e8eef8"));
+            painter.drawText(400, stuck - 40, "Learn from our partner");
+            painter.fillRect(0, stuck, wide, 40, QColor("#f4f4f4"));
+            for (int i = 0; i < 9; ++i)
+                painter.drawText(20 + i * 118, stuck + 26, QString("Menu %1").arg(i * 7));
+            for (int i = 0; i < 22; ++i) {
+                painter.drawText(14, stuck + 70 + i * 24, QString("Guide to part %1 of all").arg(i * 13));
+                painter.drawText(820, stuck + 70 + i * 24, QString("In this article, step %1").arg(i * 17));
+            }
+            return view;
+        };
+        FakePlace place(fixture, 0);
+        ScreenScroll scroll(&place);
+        scroll.hurryForTests(15);
+        QSignalSpy finished(&scroll, &ScreenScroll::finished);
+        scroll.start(0, 0, {});
+        QTRY_COMPARE_WITH_TIMEOUT(finished.size(), 1, 60000);
+        QCOMPARE(finished.first().first().value<ScreenScroll::End>(), ScreenScroll::Bottom);
+        QVERIFY2(scroll.area().left() > 170 && scroll.area().right() < 900,
+                 qPrintable(QString("%1 to %2").arg(scroll.area().left()).arg(scroll.area().right())));
+        QCOMPARE(scroll.area().top() + scroll.page().height(), fixture.page.height());
+        QVERIFY(scroll.restored());
+    }
+
+    // A document whose last sheet has an empty table and nothing else: how
+    // far it went there can't be told, and nothing is missing all the same.
+    void aBlankLastSheetIsTheEnd_data() {
+        QTest::addColumn<bool>("covered");
+        QTest::addColumn<bool>("words");
+        QTest::addColumn<int>("height");
+        QTest::newRow("blank") << false << false << 2700;
+        QTest::newRow("blank, under the bar") << true << false << 2700;
+        // With words that came into sight, or blank for longer than the
+        // window is tall, it can't be sure, and says so.
+        QTest::newRow("words") << false << true << 2700;
+        QTest::newRow("a long blank") << false << false << 3400;
+    }
+    void aBlankLastSheetIsTheEnd() {
+        QFETCH(bool, covered);
+        QFETCH(bool, words);
+        QFETCH(int, height);
+        const bool sure = !words && height < 3000;
+        ScrollFixture fixture = scrollFixtures().first();
+        QImage page(720, height, QImage::Format_RGB32);
+        page.fill(Qt::white);
+        {
+            QPainter painter(&page);
+            painter.drawImage(0, 0, fixture.page.copy(0, 0, 720, 2000));
+            QFont font("DejaVu Sans");
+            font.setPixelSize(15);
+            painter.setFont(font);
+            for (int row = 0; row <= (words ? 17 : 3); ++row) {
+                painter.drawLine(60, 2100 + row * 32, 660, 2100 + row * 32);
+                if (words && row < 17)
+                    painter.drawText(70, 2121 + row * 32, "Copper kettle");
+            }
+        }
+        fixture.page = page;
+        fixture.view = [page](int y) { return page.copy(0, y, 720, ScrollFixture::ViewHeight); };
+        FakePlace place(fixture, 300);
+        if (covered)
+            place.covered = QRect(160, 540, 400, 46);
+        ScreenScroll scroll(&place);
+        scroll.hurryForTests(15);
+        QSignalSpy finished(&scroll, &ScreenScroll::finished);
+        scroll.start(covered ? 66 : 0, 0, {});
+        QTRY_COMPARE_WITH_TIMEOUT(finished.size(), 1, 60000);
+        QCOMPARE(finished.first().first().value<ScreenScroll::End>(), sure ? ScreenScroll::Bottom : ScreenScroll::Lost);
+        // All that is written is there, and each row where it was.
+        const QImage taken = scroll.page().copy(QRect(QPoint(), scroll.page().size()));
+        QVERIFY(taken.height() >= 2200);
+        QCOMPARE(taken.copy(0, 0, taken.width(), 2200), page.copy(scroll.area().left(), 0, taken.width(), 2200));
+        if (sure)
+            QVERIFY(place.turns < 40);
+    }
+
+    // A browser's window that doesn't scroll, read from its picture.
+    void wholePagesLeaveOutTheBrowser() {
+        QTemporaryDir tools, runtime("/dev/shm/omareader-tests-XXXXXX");
+        ScreenSession::Problem problem;
+        auto session = ScreenSession::open(&problem, runtime.path());
+        if (!session || !PdfOcr::installedLanguages(PdfOcr::tesseract()).contains("eng"))
+            QSKIP("There is no directory in memory, or no tesseract, to test with.");
+        fakeKoko(tools);
+        QImage screen(1200, 700, QImage::Format_RGB888);
+        screen.fill(QColor("#f9fbfd"));
+        QPainter painter(&screen);
+        auto put = [&](int x, int y, int size, const QString &text, const QColor &ink = Qt::black) {
+            QFont font("DejaVu Sans");
+            font.setPixelSize(size);
+            painter.setFont(font);
+            painter.setPen(ink);
+            painter.drawText(x, y, text);
+        };
+        painter.fillRect(0, 0, 1200, 84, QColor("#dee1e6"));
+        put(40, 26, 13, "Harbour meeting");
+        put(290, 26, 13, "Mailbox");
+        put(520, 26, 13, "Calendar");
+        put(120, 66, 14, "docs.example.com/document/crane");
+        for (int i = 0; i < 6; ++i)
+            put(60 + i * 70, 116, 14, QString("File Edit View Insert Format Tools").split(' ').at(i));
+        put(20, 180, 14, "Document tabs");
+        put(20, 210, 14, "Outline");
+        painter.fillRect(330, 140, 760, 560, Qt::white);
+        const QStringList lines{"The committee met on Tuesday to agree on the plan for the harbour.",
+                                "Everyone who works on the pier was invited, and most of them came.",
+                                "The old crane has not lifted anything since the spring."};
+        for (int i = 0; i < lines.size(); ++i)
+            put(400, 230 + i * 26, 16, lines.at(i));
+        painter.end();
+        QVERIFY(screen.save(tools.filePath("screen.ppm"), "PPM"));
+        for (const auto &[name, script] : QList<std::pair<QString, QByteArray>>{
+                 {"grim", "#!/bin/sh\ncat '" + tools.filePath("screen.ppm").toUtf8() + "'\n"}, {"slurp", "#!/bin/sh\nexit 1\n"}}) {
+            write(tools.filePath(name), script);
+            QFile::setPermissions(tools.filePath(name), QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+        }
+        const PathPrefix path(tools.path());
+        QSettings().setValue("voice/koko", tools.filePath("koko"));
+        QSettings().setValue("voice/models", tools.path());
+        FakeDesk desk;
+        desk.list = {{"FAKE-1", QRect(0, 0, 1200, 700)}};
+        desk.target.title = "Harbour meeting - Google Docs - Google Chrome";
+        ScreenReader reader(session->directory(), &desk, nullptr);
+        reader.keepQuietForTests();
+        reader.begin(QRect(0, 0, 1200, 700), true);
+        QTRY_VERIFY_WITH_TIMEOUT(!reader.text().isEmpty(), 30000);
+        QStringList said;
+        for (const Paragraph &paragraph : reader.text().book()->chapters.first().paragraphs)
+            said << paragraph.text;
+        QCOMPARE(said.join(' '), "Harbour meeting " + lines.join(' '));
+        // The title is said and nothing lit; the text is lit where it is.
+        reader.narrator()->showForTests(Narrator::Paused, 0, 0);
+        QVERIFY(reader.sentence().isEmpty() && reader.word().isEmpty());
+        reader.narrator()->showForTests(Narrator::Paused, 1, 0);
+        QCOMPARE(reader.word().size(), 1);
+        const QRectF lit = reader.word().first().toMap().value("rect").toRectF();
+        QVERIFY(lit.contains(QPointF(410, 224)));
     }
 
     void scrolledTextIsOneText() {

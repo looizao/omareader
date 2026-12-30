@@ -211,6 +211,18 @@ QImage rgb(const QImage &image) {
 
 ScreenStitcher::Move ScreenStitcher::between(const QImage &first, const QImage &second, int hiddenRows,
                                              const QRect &within) {
+    if (within.isValid() || first.width() < 600)
+        return moveOf(first, second, hiddenRows, within);
+    // Side panels can go their own way, such as a site's menu that only
+    // sticks once the banner over it has gone. The wheel is turned over the
+    // middle, so what moves there is the page.
+    const int side = first.width() * 3 / 10;
+    const Move move = moveOf(first, second, hiddenRows, QRect(side, 0, first.width() - 2 * side, first.height()));
+    return move.kind == Move::By ? move : moveOf(first, second, hiddenRows, {});
+}
+
+ScreenStitcher::Move ScreenStitcher::moveOf(const QImage &first, const QImage &second, int hiddenRows,
+                                            const QRect &within) {
     if (first.isNull() || first.size() != second.size())
         return {};
     const QImage left = rgb(first), right = rgb(second);
@@ -487,6 +499,26 @@ ScreenStitcher::Outcome ScreenStitcher::add(const QImage &source) {
     m_last = picture;
     ++m_joined;
     return Joined;
+}
+
+bool ScreenStitcher::plainBelow(const QImage &source, int rows, int hiddenRows) const {
+    if (m_last.isNull() || source.size() != m_last.size())
+        return false;
+    const QRect area = m_area.intersected(QRect(0, 0, source.width(), source.height() - hiddenRows));
+    if (area.height() < 40 || area.width() < Rows::Blocks || rows >= area.height())
+        return false;
+    const Pair pair(m_last, rgb(source), area);
+    for (int block = 0; block < Rows::Blocks; ++block) {
+        int run = 0;
+        for (int y = area.height() - rows; y < area.height(); ++y) {
+            // Not a line, such as the edge of a sheet, nor what is always
+            // there. Letters are taller, with a bare row here and there.
+            run = pair.b.ink(y, block) && !pair.fixed(y, block) ? run + 1 : qMax(0, run - 1);
+            if (run > 3)
+                return false;
+        }
+    }
+    return true;
 }
 
 void ScreenStitcher::finish(const QImage &clear) {

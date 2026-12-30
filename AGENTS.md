@@ -134,6 +134,13 @@ release once per push, not once per commit.
   table's rows) join at any distance. `ScreenStitcher` only counts rows that
   differ from the one above, and gives up rather than guess; try changes to
   it on `scrollFixtures()`.
+- Windows opened for tests with Chromium's `--app` have no tabs and no address
+  bar, and pages without side menus move all together; both hid real faults of
+  whole pages. Test them in ordinary windows with a few tabs, on a page that
+  doesn't scroll, and on a site with a banner and menus on both sides.
+- `ScreenContent` must not lose any of the text. After changing it, compare
+  what it keeps with everything recognised on real pages, and look at what is
+  gone: only menus, captions and the like should be.
 - Qt takes half a second to find the audio outputs the first time it is
   asked; `AudioPlayer::warmUp` does it while there is something to wait for.
 - A raw string ends at the first `)"`, so a regex written as

@@ -1,6 +1,7 @@
 #include "screenreader.h"
 
 #include "ocr.h"
+#include "screencontent.h"
 #include "screenimage.h"
 #include "screensession.h"
 #include "theme.h"
@@ -183,6 +184,7 @@ void ScreenReader::takePage() {
         return;
     }
     m_target = target.id;
+    m_title = target.title;
     m_wheelAt = m_picked.center();
     // The page's first and last lines may only ever show above and below
     // what was picked, so it is taken as tall as its window. What doesn't
@@ -291,7 +293,10 @@ void ScreenReader::onRecognised() {
         return;
     reach("recognised");
     QList<RecognisedWord> words = m_recogniser.words();
-    m_text = ScreenText::fromWords(m_whole ? ScreenText::withoutSheets(words, scale()) : words);
+    // Of a whole page, its title and its text, without what is around them.
+    if (m_whole)
+        words = ScreenText::withoutSheets(ScreenContent::pick(words, ScreenContent::title(m_title)), scale());
+    m_text = ScreenText::fromWords(words);
     if (m_text.isEmpty()) {
         fail(tr("No text was found there. Choose a region with text in it."), true);
         return;
@@ -439,6 +444,7 @@ void ScreenReader::halt() {
     m_picture = {};
     m_region = {};
     m_notice.clear();
+    m_title.clear();
     m_numbers.clear();
     m_uncovered = false;
     m_sentence.clear();

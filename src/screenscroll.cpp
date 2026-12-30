@@ -50,7 +50,7 @@ void ScreenScroll::start(int hiddenRows, int showing, const Limits &limits) {
     m_direction = m_step = 1;
     m_notch = m_ahead = m_tries = m_lost = m_restMs = 0;
     m_home = -1;
-    m_fromTop = m_restored = m_asked = m_ending = false;
+    m_fromTop = m_restored = m_asked = m_ending = m_plainEnd = false;
     m_clock.start();
     rest([this](const QImage &picture) {
         m_initial = picture;
@@ -230,9 +230,31 @@ void ScreenScroll::onPicture(const QImage &picture) {
         end(Bottom);
         return;
     case ScreenStitcher::Uncertain:
+        if (m_lost == 0 && m_stitcher.shift() == 0 && m_stitcher.joined() > 0)
+            tryEnd(picture);
+        else
+            recover(false);
+        return;
+    }
+}
+
+// The last sheet of a document can have next to nothing on it, and so
+// nothing to tell by how far it went. When all that came into sight is blank
+// and it goes no further, there is no more of it to read all the same.
+void ScreenScroll::tryEnd(const QImage &picture) {
+    if (!m_stitcher.plainBelow(picture, m_ahead * m_notch + m_hidden, m_hidden)) {
         recover(false);
         return;
     }
+    turn(1, [this](const QImage &further) {
+        if (ScreenStitcher::between(m_before, further, m_hidden).kind == ScreenStitcher::Move::None) {
+            m_plainEnd = true;
+            end(Bottom);
+            return;
+        }
+        ++m_ahead;
+        recover(false);
+    });
 }
 
 // Back up, closer to the last picture that joined, where more of what it
@@ -265,7 +287,7 @@ void ScreenScroll::end(End why) {
     // The last picture may not be where the page got to, or the place is no
     // longer what it was.
     const bool trusted = why != Lost && why != Stopped;
-    if (!trusted || m_hidden == 0) {
+    if (!trusted || m_hidden == 0) { // and a blank end adds nothing
         m_stitcher.finish();
         restore();
         return;
@@ -276,6 +298,14 @@ void ScreenScroll::end(End why) {
         m_place->grab([this, run](const QImage &clear) {
             if (run != m_run)
                 return;
+            if (m_plainEnd) {
+                // Under the reader's bar too.
+                if (!m_stitcher.plainBelow(clear, m_ahead * m_notch + m_hidden, 0))
+                    m_why = Lost;
+                m_stitcher.finish();
+                restore();
+                return;
+            }
             const bool same = !clear.isNull()
                               && ScreenStitcher::between(m_latest, clear, m_hidden).kind == ScreenStitcher::Move::None;
             m_stitcher.finish(same ? clear : QImage());

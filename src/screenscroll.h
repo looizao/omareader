@@ -89,6 +89,7 @@ private:
     void descend();
     void onPicture(const QImage &picture);
     void recover(bool still);
+    void tryEnd(const QImage &picture);
     void end(End why);
     void restore();
     ScreenStitcher::Move fromStart(const QImage &picture) const;
@@ -120,5 +121,6 @@ private:
     bool m_restored = false;
     bool m_asked = false;
     bool m_ending = false;
+    bool m_plainEnd = false; // its last picture isn't joined, as it is blank
     End m_why = Bottom;
 };

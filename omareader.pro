@@ -56,6 +56,7 @@ HEADERS += \
     src/screenrecogniser.h \
     src/screenscroll.h \
     src/screensession.h \
+    src/screencontent.h \
     src/screentext.h \
     src/screenwheel.h \
     src/secrets.h \
@@ -108,6 +109,7 @@ SOURCES += \
     src/screenrecogniser.cpp \
     src/screenscroll.cpp \
     src/screensession.cpp \
+    src/screencontent.cpp \
     src/screentext.cpp \
     src/screenwheel.cpp \
     src/speech.cpp \
