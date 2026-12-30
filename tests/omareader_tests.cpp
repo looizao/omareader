@@ -7178,6 +7178,15 @@ private slots:
         put(560, 350, 14, met);
         QCOMPARE(read("Harbour meeting - Google Docs - Google Chrome"), QStringList({"Harbour meeting", met}));
 
+        // A long name in the editor's bar is over the text, and still not in it.
+        const QString name = "Everything we agreed on for the old harbour and its crane in the spring of this year";
+        browser("Everything we agreed");
+        put(60, 100, 17, name);
+        row(130, 11, {{60, "File"}, {100, "Edit"}, {140, "View"}, {180, "Insert"}, {230, "Format"}, {290, "Tools"}});
+        put(560, 300, 14, met);
+        put(560, 340, 14, crane);
+        QCOMPARE(read(name + " - Google Docs - Google Chrome").join('\n'), QStringList({name, met, crane}).join('\n'));
+
         // A newspaper: its sections, a panel beside the text, buttons, a
         // caption the text runs around, and what is at its foot.
         auto news = [&] {
@@ -7343,40 +7352,46 @@ private slots:
     }
 
     // A browser's window that doesn't scroll, read from its picture.
-    void wholePagesLeaveOutTheBrowser() {
+    void windowsAreReadWithoutTheirMenus() {
         QTemporaryDir tools, runtime("/dev/shm/omareader-tests-XXXXXX");
         ScreenSession::Problem problem;
         auto session = ScreenSession::open(&problem, runtime.path());
         if (!session || !PdfOcr::installedLanguages(PdfOcr::tesseract()).contains("eng"))
             QSKIP("There is no directory in memory, or no tesseract, to test with.");
         fakeKoko(tools);
-        QImage screen(1200, 700, QImage::Format_RGB888);
-        screen.fill(QColor("#f9fbfd"));
-        QPainter painter(&screen);
-        auto put = [&](int x, int y, int size, const QString &text, const QColor &ink = Qt::black) {
-            QFont font("DejaVu Sans");
-            font.setPixelSize(size);
-            painter.setFont(font);
-            painter.setPen(ink);
-            painter.drawText(x, y, text);
-        };
-        painter.fillRect(0, 0, 1200, 84, QColor("#dee1e6"));
-        put(40, 26, 13, "Harbour meeting");
-        put(290, 26, 13, "Mailbox");
-        put(520, 26, 13, "Calendar");
-        put(120, 66, 14, "docs.example.com/document/crane");
-        for (int i = 0; i < 6; ++i)
-            put(60 + i * 70, 116, 14, QString("File Edit View Insert Format Tools").split(' ').at(i));
-        put(20, 180, 14, "Document tabs");
-        put(20, 210, 14, "Outline");
-        painter.fillRect(330, 140, 760, 560, Qt::white);
         const QStringList lines{"The committee met on Tuesday to agree on the plan for the harbour.",
                                 "Everyone who works on the pier was invited, and most of them came.",
                                 "The old crane has not lifted anything since the spring."};
-        for (int i = 0; i < lines.size(); ++i)
-            put(400, 230 + i * 26, 16, lines.at(i));
-        painter.end();
-        QVERIFY(screen.save(tools.filePath("screen.ppm"), "PPM"));
+        auto draw = [&](bool heading) {
+            QImage screen(1200, 700, QImage::Format_RGB888);
+            screen.fill(QColor("#f9fbfd"));
+            QPainter painter(&screen);
+            auto put = [&](int x, int y, int size, const QString &text, const QColor &ink = Qt::black) {
+                QFont font("DejaVu Sans");
+                font.setPixelSize(size);
+                painter.setFont(font);
+                painter.setPen(ink);
+                painter.drawText(x, y, text);
+            };
+            painter.fillRect(0, 0, 1200, 84, QColor("#dee1e6"));
+            put(40, 26, 13, "Harbour meeting");
+            put(290, 26, 13, "Mailbox");
+            put(520, 26, 13, "Calendar");
+            put(120, 66, 14, "docs.example.com/document/crane");
+            for (int i = 0; i < 6; ++i)
+                put(60 + i * 70, 116, 14, QString("File Edit View Insert Format Tools").split(' ').at(i));
+            put(20, 180, 14, "Document tabs");
+            put(20, 210, 14, "Outline");
+            painter.fillRect(330, 140, 760, 560, Qt::white);
+            // Much larger than the text, as a document's title is.
+            if (heading)
+                put(400, 196, 42, "Harbour meeting");
+            for (int i = 0; i < lines.size(); ++i)
+                put(400, 230 + i * 26, 16, lines.at(i));
+            painter.end();
+            QVERIFY(screen.save(tools.filePath("screen.ppm"), "PPM"));
+        };
+        draw(false);
         for (const auto &[name, script] : QList<std::pair<QString, QByteArray>>{
                  {"grim", "#!/bin/sh\ncat '" + tools.filePath("screen.ppm").toUtf8() + "'\n"}, {"slurp", "#!/bin/sh\nexit 1\n"}}) {
             write(tools.filePath(name), script);
@@ -7403,6 +7418,35 @@ private slots:
         QCOMPARE(reader.word().size(), 1);
         const QRectF lit = reader.word().first().toMap().value("rect").toRectF();
         QVERIFY(lit.contains(QPointF(410, 224)));
+
+        // Without its whole page, a window that was clicked is read in the
+        // same way, from the title when that is in sight.
+        const auto read = [&](const QRect &region) {
+            ScreenReader plain(session->directory(), &desk, nullptr);
+            plain.keepQuietForTests();
+            plain.begin(region);
+            [&] { QTRY_VERIFY_WITH_TIMEOUT(!plain.text().isEmpty(), 30000); }();
+            QStringList text;
+            if (!plain.text().isEmpty())
+                for (const Paragraph &paragraph : plain.text().book()->chapters.first().paragraphs)
+                    text << paragraph.text;
+            return text.join(' ');
+        };
+        const QRect all(0, 0, 1200, 700);
+        desk.target.area = all;
+        QCOMPARE(read(all), lines.join(' '));
+        draw(true);
+        QCOMPARE(read(all), "Harbour meeting " + lines.join(' '));
+        // The desktop's bar over a window on the whole monitor isn't its.
+        desk.target.area = QRect(0, 34, 1200, 666);
+        QCOMPARE(read(all), "Harbour meeting " + lines.join(' '));
+        // Of a part that was drawn, all of it, whatever it is.
+        desk.target.area = all;
+        const QString menus = read(QRect(0, 0, 1200, 130));
+        QVERIFY2(menus.contains("Mailbox") && menus.contains("Format"), qPrintable(menus));
+        // A terminal's window is its text.
+        desk.target.terminal = true;
+        QVERIFY(read(all).contains("Mailbox"));
     }
 
     void scrolledTextIsOneText() {

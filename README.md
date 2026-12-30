@@ -517,9 +517,12 @@ What you see while it reads is a frozen picture of what you chose, so the
 words stay under the highlight even if the app scrolls or changes. The
 picture also takes the clicks and scrolling meant for what it covers; the
 rest of the screen keeps working with the mouse. It reads what is visible, on
-one monitor at a time, unless you ask for the whole page (below). Text in columns is read a column at a time, but
-choosing one column is surer, and a whole monitor brings its menus, tabs and
-notifications along. If the monitor changes scale or turns while it reads, it
+one monitor at a time, unless you ask for the whole page (below). Of a window
+you click, it reads the title and text that show and not the tabs, menus and
+panels around them; of a region you drag, everything in it. Text in columns is
+read a column at a time, but choosing one column is surer, and a monitor with
+several windows on it brings their menus, tabs and notifications along. If the
+monitor changes scale or turns while it reads, it
 stops rather than light the wrong words.
 
 It uses the Kokoro voice, speed and pronunciations you set for books, even
@@ -564,7 +567,7 @@ got to. The frozen page follows the voice. Look around in it with the wheel or
   can't make sense of is read whole. A title that isn't written on the page,
   such as the name of a Google Doc, comes from the window's title and is said
   with nothing lit.
-- To have everything in a place read, choose just that place with
+- To have everything in a place read, drag over just that place with
   `omareader screen`, without the whole page.
 - In a document with sheets, a header or footer they repeat is read once and
   page numbers not at all.

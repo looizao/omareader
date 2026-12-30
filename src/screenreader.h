@@ -197,6 +197,7 @@ private:
     std::function<void(const QImage &)> m_grabbed;
     QString m_target;
     QString m_title; // of the window the page is in
+    QRect m_window;  // the window that was picked, when it was a whole one
     QPoint m_wheelAt; // in the layout of all outputs
     QTimer m_timeout;
     Narrator m_narrator;

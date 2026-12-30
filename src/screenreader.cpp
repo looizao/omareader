@@ -131,6 +131,15 @@ void ScreenReader::place(const QRect &region) {
         takePage();
         return;
     }
+    // A window that was clicked, or the monitor it fills: its page is what
+    // is wanted, and not its tabs and menus. All of a part that was drawn is.
+    const ScreenDesk::Target target = m_desk->under(region.center());
+    const QRect window = target.area.intersected(m_output.geometry);
+    if (!target.terminal && !window.isEmpty() && region.adjusted(-4, -4, 4, 4).contains(window)
+        && qint64(window.width()) * window.height() * 5 > qint64(region.width()) * region.height() * 4) {
+        m_window = window;
+        m_title = target.title;
+    }
     // Again, over the picker, which has a pointer of its own.
     m_desk->hidePointer([this] {
         if (m_state == Picking)
@@ -295,7 +304,15 @@ void ScreenReader::onRecognised() {
     QList<RecognisedWord> words = m_recogniser.words();
     // Of a whole page, its title and its text, without what is around them.
     if (m_whole)
-        words = ScreenText::withoutSheets(ScreenContent::pick(words, ScreenContent::title(m_title)), scale());
+        words = ScreenText::withoutSheets(ScreenContent::pick(words, ScreenContent::title(m_title), m_scroll.area().top() == 0), scale());
+    else if (m_window.isValid()) {
+        // Of a window, the same, but for a title that isn't in sight: this
+        // reads what shows, which can be the middle of a page.
+        const QRectF window = QRectF(ScreenGeometry::toPixels(m_window, m_output.geometry, m_size)).translated(-m_corner);
+        words.removeIf([&](const RecognisedWord &word) { return !window.contains(word.box.center()); });
+        words = ScreenContent::pick(words, ScreenContent::title(m_title));
+        words.removeIf([](const RecognisedWord &word) { return word.box.isEmpty(); });
+    }
     m_text = ScreenText::fromWords(words);
     if (m_text.isEmpty()) {
         fail(tr("No text was found there. Choose a region with text in it."), true);
@@ -445,6 +462,7 @@ void ScreenReader::halt() {
     m_region = {};
     m_notice.clear();
     m_title.clear();
+    m_window = {};
     m_numbers.clear();
     m_uncovered = false;
     m_sentence.clear();

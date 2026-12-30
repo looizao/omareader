@@ -28,5 +28,7 @@ public:
 
     // The words of the page's content, in reading order. When its title
     // isn't written in it, that comes first, with nowhere to be shown.
-    static QList<RecognisedWord> pick(const QList<RecognisedWord> &words, const Title &title);
+    // framed is whether the browser's own bars can be among them, as in all
+    // of a window, and not when only what scrolls in it was taken.
+    static QList<RecognisedWord> pick(const QList<RecognisedWord> &words, const Title &title, bool framed = true);
 };

@@ -57,8 +57,10 @@ public:
         double scale = 1;
         // Page added on every side, in the enlarged picture's pixels.
         int margin = 0;
-        // Whether it looks like a single column, which Tesseract reads best
-        // when told so (--psm 6), or a mixed layout it should work out.
+        // Whether it is a few lines in one column, of which Tesseract can miss
+        // some unless it is told so (--psm 6). With more there it works the
+        // layout out itself: told it is one column, it leaves out a heading
+        // much larger than the text.
         bool singleColumn = true;
     };
     // pixelRatio is the output's scale: how large its text is drawn.

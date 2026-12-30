@@ -217,6 +217,16 @@ bool isBar(const QList<int> &row, const QList<Run> &runs) {
     return spread || (items >= 3 && names * 4 >= items * 3 && words >= 3);
 }
 
+// Whether two rows have their cells in the same places, as a table's do.
+bool sameCells(const QList<int> &a, const QList<int> &b, const QList<Run> &runs, double size) {
+    int same = 0;
+    for (const int i : a)
+        same += std::any_of(b.cbegin(), b.cend(), [&](int j) {
+            return std::abs(runs.at(i).box.left() - runs.at(j).box.left()) < size * 0.4;
+        });
+    return same >= 2 && same * 3 >= qMax(a.size(), b.size()) * 2;
+}
+
 // How much of a title these lines say, from its start, however a letter or
 // two of it was misread.
 double matches(const QStringList &title, const QStringList &line) {
@@ -299,7 +309,7 @@ ScreenContent::Title ScreenContent::title(const QString &window) {
     return title;
 }
 
-QList<RecognisedWord> ScreenContent::pick(const QList<RecognisedWord> &words, const Title &title) {
+QList<RecognisedWord> ScreenContent::pick(const QList<RecognisedWord> &words, const Title &title, bool framed) {
     // Specks and icons, which would stand beside the lines as if they were
     // columns of their own.
     QList<double> heights;
@@ -350,6 +360,36 @@ QList<RecognisedWord> ScreenContent::pick(const QList<RecognisedWord> &words, co
         return out.size() > alone ? out : words;
     }
     const double size = middle(sizes);
+
+    // The browser's and the editor's bars are all at the top, and whatever is
+    // over the last of them isn't the page, such as a document's long name.
+    // Not past a heading, as a page can have a row of buttons under its own,
+    // nor past two lines of text, which no bar has over it.
+    if (framed && title.browser) {
+        auto table = [&](int r) {
+            return (r > 0 && sameCells(rows.at(r - 1), rows.at(r), runs, size))
+                   || (r + 1 < rows.size() && sameCells(rows.at(r), rows.at(r + 1), runs, size));
+        };
+        int under = 0, lines = 0;
+        for (int r = 0; r < rows.size() && runs.at(rows.at(r).first()).box.top() < size * 20; ++r) {
+            if (std::any_of(rows.at(r).cbegin(), rows.at(r).cend(), [&](int i) {
+                    return runs.at(i).words.size() > 1 && runs.at(i).size > size * 1.6 && runs.at(i).sure > 60;
+                }))
+                break;
+            lines += std::any_of(rows.at(r).cbegin(), rows.at(r).cend(), [&](int i) { return runs.at(i).prose; });
+            if (lines > 1)
+                break;
+            if (isBar(rows.at(r), runs) && !table(r))
+                under = r + 1;
+        }
+        if (under > 0) {
+            const double top = runs.at(rows.at(under - 1).first()).box.bottom();
+            QList<RecognisedWord> below = clean;
+            below.removeIf([&](const RecognisedWord &word) { return word.box.center().y() < top; });
+            if (!below.isEmpty())
+                return pick(below, title, false);
+        }
+    }
 
     // The column with the most of them over any one place.
     const double cell = qMax(1.0, size / 2);
@@ -484,19 +524,9 @@ QList<RecognisedWord> ScreenContent::pick(const QList<RecognisedWord> &words, co
         }
         bar[r] = isBar(row, runs) ? 2 : isBar(inside, runs) ? 1 : 0;
     }
-    auto alike = [&](int a, int b) {
-        if (a < 0 || b >= rows.size() || rows.at(a).size() < 2 || !bar.at(a) || !bar.at(b))
-            return false;
-        int same = 0;
-        for (const int i : rows.at(a))
-            same += std::any_of(rows.at(b).cbegin(), rows.at(b).cend(), [&](int j) {
-                return std::abs(runs.at(i).box.left() - runs.at(j).box.left()) < size * 0.4;
-            });
-        return same >= 2 && same * 3 >= qMax(rows.at(a).size(), rows.at(b).size()) * 2;
-    };
     QList<char> table(rows.size(), 0);
     for (int r = 0; r + 1 < rows.size(); ++r)
-        if (alike(r, r + 1))
+        if (bar.at(r) && bar.at(r + 1) && sameCells(rows.at(r), rows.at(r + 1), runs, size))
             table[r] = table[r + 1] = 1;
 
     // The rows of the text's own column, from the top.

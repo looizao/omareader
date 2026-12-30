@@ -54,6 +54,8 @@ constexpr double MostPixels = 7e6;
 // Pixels of plain page put around the enlarged picture, as Tesseract misses
 // text that touches the edge, which a region dragged close to it does.
 constexpr int Margin = 16;
+// The height of about ten lines, on a screen at its ordinary scale.
+constexpr int FewLines = 240;
 
 // Whether a band of empty columns runs down the middle of the picture with
 // text on both sides, as between two columns or beside a sidebar.
@@ -110,7 +112,7 @@ ScreenText::Prepared ScreenText::prepare(const QImage &picture, double pixelRati
         ++median;
     if (median < 128)
         grey.invertPixels();
-    prepared.singleColumn = !hasGutter(grey);
+    prepared.singleColumn = picture.height() < FewLines * pixelRatio && !hasGutter(grey);
 
     const double pixels = double(grey.width()) * grey.height();
     prepared.scale = qMax(1.0, Enlarge / qMax(1.0, pixelRatio));
